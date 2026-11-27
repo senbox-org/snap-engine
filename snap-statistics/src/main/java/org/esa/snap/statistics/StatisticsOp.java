@@ -50,6 +50,7 @@ import java.io.PrintStream;
 import java.net.MalformedURLException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.text.MessageFormat;
 import java.text.ParseException;
 import java.util.ArrayList;
@@ -521,12 +522,13 @@ public class StatisticsOp extends Operator {
         if (origFile == null) {
             return null;
         }
+        final Path origFileDir = origFile.getParent() != null ? origFile.getParent() : Paths.get("");
         if (qualifier == QUALITATIVE_MEASURES) {
-            return origFile.getParent().resolve(
+            return origFileDir.resolve(
                     FileUtils.getFilenameWithoutExtension(origFile) + "_categorical" +
                             FileUtils.getExtension(origFile));
         } else if (qualifier == QUANTITATIVE_MEASURES) {
-            return origFile.getParent().resolve(
+            return origFileDir.resolve(
                     FileUtils.getFilenameWithoutExtension(origFile) + "_quantitative" +
                             FileUtils.getExtension(origFile));
         }
