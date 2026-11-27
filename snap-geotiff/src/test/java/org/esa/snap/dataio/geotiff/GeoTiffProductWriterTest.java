@@ -109,7 +109,7 @@ public class GeoTiffProductWriterTest {
     }
 
     private void createBiggerFile(final long expectedSize) throws IOException {
-        final EnhancedNIORandomAccessFile raf = new EnhancedNIORandomAccessFile(Path.of(FILENAME), StandardOpenOption.READ, StandardOpenOption.WRITE);
+        final EnhancedNIORandomAccessFile raf = new EnhancedNIORandomAccessFile(Path.of(FILENAME), StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.CREATE);
         raf.setMinLength(expectedSize);
         raf.close();
     }
