@@ -187,7 +187,7 @@ public class BaseElevationModelTimingTest {
         }
     }
 
-    private static final class InMemoryModel extends BaseElevationModel {
+    static final class InMemoryModel extends BaseElevationModel {
         InMemoryModel(Resampling resampling) {
             super(new Descriptor(), resampling);
         }

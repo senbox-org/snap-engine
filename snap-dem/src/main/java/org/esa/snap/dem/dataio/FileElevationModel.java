@@ -33,6 +33,9 @@ import java.util.concurrent.CancellationException;
 public class FileElevationModel implements ElevationModel, Resampling.Raster {
 
     private Resampling resampling;
+    // getElevation is synchronized, so one index and pixel position are enough
+    private Resampling.Index resamplingIndex;
+    private final PixelPos pixelPos = new PixelPos();
     private Resampling.Raster resamplingRaster;
     private GeoCoding tileGeocoding;
 
@@ -71,6 +74,7 @@ public class FileElevationModel implements ElevationModel, Resampling.Raster {
         }
 
         resampling = resamplingMethod;
+        resamplingIndex = resamplingMethod.createIndex();
         resamplingRaster = this;
     }
 
@@ -92,14 +96,15 @@ public class FileElevationModel implements ElevationModel, Resampling.Raster {
 
     public synchronized double getElevation(final GeoPos geoPos) throws Exception {
         try {
-            final PixelPos pix = tileGeocoding.getPixelPos(geoPos, null);
+            // the reused PixelPos must not carry the previous position into a geocoding that leaves it unwritten
+            pixelPos.setInvalid();
+            final PixelPos pix = tileGeocoding.getPixelPos(geoPos, pixelPos);
             if (!pix.isValid() || pix.x < 0 || pix.y < 0 || pix.x >= RASTER_WIDTH || pix.y >= RASTER_HEIGHT)
                 return noDataValue;
 
-            Resampling.Index newIndex = resampling.createIndex();
-            resampling.computeIndex(pix.x, pix.y, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
+            resampling.computeIndex(pix.x, pix.y, RASTER_WIDTH, RASTER_HEIGHT, resamplingIndex);
 
-            final double elevation = resampling.resample(resamplingRaster, newIndex);
+            final double elevation = resampling.resample(resamplingRaster, resamplingIndex);
             if (Double.isNaN(elevation)) {
                 return noDataValue;
             }

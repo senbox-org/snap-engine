@@ -106,10 +106,10 @@ class BiSincInterpolationResampling implements Resampling {
         final int nhalfSize = -halfSize;
         final double kernelSizefract = kernelSizefraction;
 
-        final int[] x = new int[size];
-        final int[] y = new int[size];
-        final double[][] samples = new double[size][size];
-        final double[] winX = new double[size];
+        final int[] x = index.sampleX(size);
+        final int[] y = index.sampleY(size);
+        final double[][] samples = index.samples(size);
+        final double[] winX = index.work(size);
 
         final double cx = index.ki[0] + halfSize;
 

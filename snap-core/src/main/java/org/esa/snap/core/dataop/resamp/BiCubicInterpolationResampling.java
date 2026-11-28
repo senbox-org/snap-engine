@@ -94,9 +94,9 @@ final class BiCubicInterpolationResampling implements Resampling {
     public final double resample(final Raster raster,
                                  final Index index) throws Exception {
 
-        final int[] x = new int[4];
-        final int[] y = new int[4];
-        final double[][] samples = new double[4][4];
+        final int[] x = index.sampleX(4);
+        final int[] y = index.sampleY(4);
+        final double[][] samples = index.samples(4);
 
         for (int i = 0; i < 4; i++) {
             x[i] = (int) Index.crop(index.i[0] - 1 + i, index.width - 1);
@@ -113,79 +113,59 @@ final class BiCubicInterpolationResampling implements Resampling {
         // p1    p2
         //
         // p3    p4
+        //
+        // w[0..15] = [f(p1..p4), fy(p1..p4), fx(p1..p4), fxy(p1..p4)]: function values, 1st order derivatives
+        // in y and x direction and the cross derivatives; w[16..31] = the bicubic coefficients
+        final double[] w = index.work(32);
 
-        final double[] z = new double[4];     // function values
-        final double[] z1 = new double[4];    // 1st order derivative in y direction
-        final double[] z2 = new double[4];    // 1st order derivative in x direction
-        final double[] z12 = new double[4];   // cross derivative
+        w[0] = samples[1][1];
+        w[1] = samples[1][2];
+        w[2] = samples[2][1];
+        w[3] = samples[2][2];
 
-        z[0] = samples[1][1];
-        z[1] = samples[1][2];
-        z[2] = samples[2][1];
-        z[3] = samples[2][2];
+        w[4] = (samples[1][2] - samples[1][0]) / 2.0;
+        w[5] = (samples[1][3] - samples[1][1]) / 2.0;
+        w[6] = (samples[2][2] - samples[2][0]) / 2.0;
+        w[7] = (samples[2][3] - samples[2][1]) / 2.0;
 
-        z1[0] = (samples[1][2] - samples[1][0]) / 2.0;
-        z1[1] = (samples[1][3] - samples[1][1]) / 2.0;
-        z1[2] = (samples[2][2] - samples[2][0]) / 2.0;
-        z1[3] = (samples[2][3] - samples[2][1]) / 2.0;
+        w[8] = (samples[2][1] - samples[0][1]) / 2.0;
+        w[9] = (samples[2][2] - samples[0][2]) / 2.0;
+        w[10] = (samples[3][1] - samples[1][1]) / 2.0;
+        w[11] = (samples[3][2] - samples[1][2]) / 2.0;
 
-        z2[0] = (samples[2][1] - samples[0][1]) / 2.0;
-        z2[1] = (samples[2][2] - samples[0][2]) / 2.0;
-        z2[2] = (samples[3][1] - samples[1][1]) / 2.0;
-        z2[3] = (samples[3][2] - samples[1][2]) / 2.0;
+        w[12] = (samples[2][2] - samples[2][0] - samples[0][2] + samples[0][0]) / 4.0;
+        w[13] = (samples[2][3] - samples[2][1] - samples[0][3] + samples[0][1]) / 4.0;
+        w[14] = (samples[3][2] - samples[3][0] - samples[1][2] + samples[1][0]) / 4.0;
+        w[15] = (samples[3][3] - samples[3][1] - samples[1][3] + samples[1][1]) / 4.0;
 
-        z12[0] = (samples[2][2] - samples[2][0] - samples[0][2] + samples[0][0]) / 4.0;
-        z12[1] = (samples[2][3] - samples[2][1] - samples[0][3] + samples[0][1]) / 4.0;
-        z12[2] = (samples[3][2] - samples[3][0] - samples[1][2] + samples[1][0]) / 4.0;
-        z12[3] = (samples[3][3] - samples[3][1] - samples[1][3] + samples[1][1]) / 4.0;
-
-        return bcuint(z, z1, z2, z12, index.ki[0], index.kj[0]);
+        return bcuint(w, index.ki[0], index.kj[0]);
     }
 
-    private static double bcuint(final double z[], final double z1[], final double z2[],
-                                 final double z12[], final double t, final double u) {
+    private static double bcuint(final double[] w, final double t, final double u) {
 
-        // alpha = [a00 a10 a20 a30 a01 a11 a21 a31 a02 a12 a22 a32 a03 a13 a23 a33]
-        final double[][] a = new double[4][4];
-        bcucof(z, z1, z2, z12, a);
+        bcucof(w);
 
+        // alpha = [a00 a10 a20 a30 a01 a11 a21 a31 a02 a12 a22 a32 a03 a13 a23 a33] = w[16..31],
+        // with a[i][j] = w[16 + 4 * j + i]
         double ansy = 0.0f;
         for (int i = 3; i >= 0; i--) {
-            ansy = t * ansy + ((a[i][3] * u + a[i][2]) * u + a[i][1]) * u + a[i][0];
+            ansy = t * ansy + ((w[28 + i] * u + w[24 + i]) * u + w[20 + i]) * u + w[16 + i];
         }
 
         return ansy;
     }
 
-    private static void bcucof(final double z[], final double z1[], final double z2[], final double z12[],
-                               final double[][] a) {
+    private static void bcucof(final double[] w) {
 
         // x = [f(0,0) f(1,0) f(0,1) f(1,1) fx(0,0) fx(1,0) fx(0,1) fx(1,1) fy(0,0) fy(1,0) fy(0,1) fy(1,1) fxy(0,0) fxy(1,0) fxy(0,1) fxy(1,1)]
         // alpha = [a00 a10 a20 a30 a01 a11 a21 a31 a02 a12 a22 a32 a03 a13 a23 a33]
-        // alpha = invA*x
-
-        final double[] x = new double[16];
-        for (int i = 0; i < 4; i++) {
-            x[i] = z[i];
-            x[i + 4] = z1[i];
-            x[i + 8] = z2[i];
-            x[i + 12] = z12[i];
-        }
-
-        final double[] cl = new double[16];
+        // alpha = invA*x, x = w[0..15], alpha = w[16..31]
         for (int i = 0; i < 16; i++) {
             double xx = 0.0;
             for (int k = 0; k < 16; k++) {
-                xx += invA[i][k] * x[k];
+                xx += invA[i][k] * w[k];
             }
-            cl[i] = xx;
-        }
-
-        int l = 0;
-        for (int i = 0; i < 4; i++) {
-            for (int j = 0; j < 4; j++) {
-                a[j][i] = cl[l++];
-            }
+            w[16 + i] = xx;
         }
     }
 

@@ -29,8 +29,8 @@ public interface GeoidModel {
      */
     float getEGM(double lat, double lon, double[][] workspace);
 
-    /** As {@link #getEGM(double, double, double[][])}, allocating the workspace. */
+    /** As {@link #getEGM(double, double, double[][])}, with a per-thread workspace (no allocation per call). */
     default float getEGM(double lat, double lon) {
-        return getEGM(lat, lon, new double[4][4]);
+        return getEGM(lat, lon, GeoidWorkspace.get());
     }
 }

@@ -48,9 +48,11 @@ final class NearestNeighbourResampling implements Resampling {
     public final double resample(final Raster raster,
                                  final Index index) throws Exception {
 
-        final int[] x = {(int) index.i0};
-        final int[] y = {(int) index.j0};
-        final double[][] samples = new double[1][1];
+        final int[] x = index.sampleX(1);
+        final int[] y = index.sampleY(1);
+        x[0] = (int) index.i0;
+        y[0] = (int) index.j0;
+        final double[][] samples = index.samples(1);
         raster.getSamples(x, y, samples);
 
         return samples[0][0];

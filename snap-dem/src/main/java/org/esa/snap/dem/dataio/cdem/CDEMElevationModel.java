@@ -70,7 +70,7 @@ public final class CDEMElevationModel extends BaseElevationModel {
                     if (pix == null || !pix.isValid() || pix.x < 0 || pix.y < 0 || pix.x >= tile.getWidth() || pix.y >= tile.getHeight()) {
                         continue;
                     }
-                    Resampling.Index resamplingIndex = resampling.createIndex();
+                    final Resampling.Index resamplingIndex = getThreadIndex();
                     resampling.computeIndex(pix.x, pix.y, tile.getWidth(), tile.getHeight(), resamplingIndex);
 
                     final double value = resampling.resample(tile, resamplingIndex);

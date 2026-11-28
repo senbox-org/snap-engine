@@ -20,6 +20,10 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
 
     private final static GeoTiffProductReaderPlugIn plugIn = new GeoTiffProductReaderPlugIn();
 
+    // per-thread index for the nearest-neighbour lookups next to a resolution step (see getElevation)
+    private static final ThreadLocal<Resampling.Index> NEAREST_INDEX =
+            ThreadLocal.withInitial(Resampling.NEAREST_NEIGHBOUR::createIndex);
+
     // Chosen once per model, so all heights of one product (every tile and the sea fill) use the same geoid:
     // EGM2008, or EGM96 while the EGM2008 grid cannot be loaded. A later successful retry of the EGM2008
     // download then applies to DEMs created afterwards instead of switching geoids part-way through a product.
@@ -98,11 +102,11 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
         final double elevation;
         // use nearest resampling if we are close to a resolution step
         if (closeTo50 || closeTo60 || closeTo70 || closeTo75 || closeTo80 || closeTo85) {
-            final Resampling.Index newIndex = Resampling.NEAREST_NEIGHBOUR.createIndex();
+            final Resampling.Index newIndex = NEAREST_INDEX.get();
             Resampling.NEAREST_NEIGHBOUR.computeIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
             elevation = Resampling.NEAREST_NEIGHBOUR.resample(resamplingRaster, newIndex);
         } else {
-            Resampling.Index newIndex = resampling.createIndex();
+            final Resampling.Index newIndex = getThreadIndex();
             resampling.computeCornerBasedIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
             elevation = resampling.resample(resamplingRaster, newIndex);
         }

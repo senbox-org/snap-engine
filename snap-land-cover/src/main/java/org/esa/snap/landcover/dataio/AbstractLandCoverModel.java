@@ -44,6 +44,8 @@ public abstract class AbstractLandCoverModel implements LandCoverModel, Resampli
     private final DownloadableContent[][] elevationFiles;
     private final Resampling resampling;
     private final Resampling.Raster resamplingRaster;
+    // getLandCover is called per pixel from many threads: one reusable index per thread instead of one per call
+    private final ThreadLocal<Resampling.Index> threadIndex;
 
     private final List<LandCoverTile> elevationTileCache = new ArrayList<>(20);
     private int maxCacheSize = 60;
@@ -54,6 +56,8 @@ public abstract class AbstractLandCoverModel implements LandCoverModel, Resampli
             resamplingMethod = Resampling.NEAREST_NEIGHBOUR;
         this.resampling = resamplingMethod;
         this.resamplingRaster = this;
+        final Resampling indexResampling = resamplingMethod;
+        this.threadIndex = ThreadLocal.withInitial(indexResampling::createIndex);
 
         NUM_X_TILES = descriptor.getNumXTiles();
         NUM_Y_TILES = descriptor.getNumYTiles();
@@ -92,12 +96,9 @@ public abstract class AbstractLandCoverModel implements LandCoverModel, Resampli
             return NO_DATA_VALUE;
         }
 
-        final double elevation;
-        //synchronized(resampling) {
-        Resampling.Index newIndex = resampling.createIndex();
-        resampling.computeIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
-        elevation = resampling.resample(resamplingRaster, newIndex);
-        //}
+        final Resampling.Index index = threadIndex.get();
+        resampling.computeIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, index);
+        final double elevation = resampling.resample(resamplingRaster, index);
         return Double.isNaN(elevation) ? NO_DATA_VALUE : elevation;
     }
 
