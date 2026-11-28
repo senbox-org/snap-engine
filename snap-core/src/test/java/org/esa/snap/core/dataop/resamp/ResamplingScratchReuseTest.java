@@ -16,6 +16,7 @@
 package org.esa.snap.core.dataop.resamp;
 
 import com.bc.ceres.annotation.STTM;
+import org.apache.commons.math3.util.FastMath;
 import org.junit.Test;
 
 import java.lang.management.ManagementFactory;
@@ -358,8 +359,8 @@ public class ResamplingScratchReuseTest {
             xx = cx - n;
             xxPI = xx * PI;
             winX[n] = xx >= nhalfSize && xx <= halfSize ?
-                    xx == 0 ? 1.0 : Math.sin(xxPI) / (xxPI) *
-                            (0.5 * (1.0 + Math.cos(kernelSizefract * xx))) : 0.0;
+                    xx == 0 ? 1.0 : FastMath.sin(xxPI) / (xxPI) *
+                            (0.5 * (1.0 + FastMath.cos(kernelSizefract * xx))) : 0.0;
             sumX += winX[n];
         }
         if (!raster.getSamples(x, y, samples)) {
@@ -375,8 +376,8 @@ public class ResamplingScratchReuseTest {
             xx = cy - j;
             xxPI = xx * PI;
             winY = xx >= nhalfSize && xx <= halfSize ?
-                    xx == 0 ? 1.0 : Math.sin(xxPI) / (xxPI) *
-                            (0.5 * (1.0 + Math.cos(kernelSizefract * xx))) : 0.0;
+                    xx == 0 ? 1.0 : FastMath.sin(xxPI) / (xxPI) *
+                            (0.5 * (1.0 + FastMath.cos(kernelSizefract * xx))) : 0.0;
             sumY += winY;
             for (int i = 0; i < size; i++) {
                 v += samples[j][i] * winX[i] * winY;
