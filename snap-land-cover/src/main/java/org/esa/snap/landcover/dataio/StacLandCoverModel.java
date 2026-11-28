@@ -37,6 +37,8 @@ import java.util.List;
 public class StacLandCoverModel implements LandCoverModel {
 
     protected final Resampling resampling;
+    // getLandCover is not synchronized and runs per pixel: one reusable index per thread
+    private final ThreadLocal<Resampling.Index> threadIndex;
 
     private final StacClient client;
     protected final LandCoverModelDescriptor descriptor;
@@ -49,6 +51,7 @@ public class StacLandCoverModel implements LandCoverModel {
 
         this.descriptor = descriptor;
         this.resampling = resamplingMethod;
+        this.threadIndex = ThreadLocal.withInitial(() -> resampling.createIndex());
         this.client = new StacClient(descriptor.getArchiveUrl().toString());
     }
 
@@ -127,7 +130,7 @@ public class StacLandCoverModel implements LandCoverModel {
                 if (!pix.isValid() || pix.x < 0 || pix.y < 0 || pix.x >= tile.getWidth() || pix.y >= tile.getHeight())
                     continue;
 
-                final Resampling.Index resamplingIndex = resampling.createIndex();
+                final Resampling.Index resamplingIndex = threadIndex.get();
                 resampling.computeIndex(pix.x, pix.y, tile.getWidth(), tile.getHeight(), resamplingIndex);
 
                 final double value = resampling.resample(tile, resamplingIndex);

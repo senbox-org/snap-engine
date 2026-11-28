@@ -165,9 +165,9 @@ public final class EarthGravitationalModel96 implements GeoidModel {
         }
     }
 
+    @Override
     public float getEGM(final double lat, final double lon) {
-        final double[][] v = new double[4][4];
-        return getEGM(lat, lon, v);
+        return getEGM(lat, lon, GeoidWorkspace.get());
     }
 
     @Override

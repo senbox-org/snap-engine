@@ -307,6 +307,7 @@ public class DEMFactory {
         final int maxX = targetRectangle.x + targetRectangle.width;
         final GeoPos geoPos = new GeoPos();
         final double[][] egmWorkspace = new double[4][4];
+        final long noDataBits = Double.doubleToLongBits(demNoDataValue);
         GeoidModel geoid = null;    // loaded on the first no-data pixel
 
         try (ProgressMonitorContext.Scope ignored = ProgressMonitorContext.use(progressMonitor)) {
@@ -319,14 +320,14 @@ public class DEMFactory {
                         ProgressMonitorContext.checkCanceled(progressMonitor);
                     }
                     geoPosProvider.getGeoPos(x, y, geoPos);
-                    Double alt = dem.getElevation(geoPos);
-                    if (alt.equals(demNoDataValue) && !nodataValueAtSea) {
+                    double alt = dem.getElevation(geoPos);
+                    if (isNoData(alt, noDataBits) && !nodataValueAtSea) {
                         if (geoid == null) {
                             geoid = getGeoidModel(dem);
                         }
-                        alt = (double) geoid.getEGM(geoPos.lat, geoPos.lon, egmWorkspace);
+                        alt = geoid.getEGM(geoPos.lat, geoPos.lon, egmWorkspace);
                     }
-                    if (!valid && !alt.equals(demNoDataValue)) {
+                    if (!valid && !isNoData(alt, noDataBits)) {
                         valid = true;
                     }
                     writer.write(x, y, alt);
@@ -339,6 +340,12 @@ public class DEMFactory {
             fillElevationNoData(targetRectangle, writer, demNoDataValue, progressMonitor);
             return false;
         }
+    }
+
+    // Same semantics as the former Double.equals(demNoDataValue): bitwise, so a NaN no-data value matches
+    // NaN elevations and 0.0 does not match -0.0. Primitive, so the per-pixel loops do not box.
+    private static boolean isNoData(final double alt, final long noDataBits) {
+        return Double.doubleToLongBits(alt) == noDataBits;
     }
 
     private static void fillElevationNoData(final Rectangle targetRectangle, final ElevationWriter writer,
@@ -421,9 +428,10 @@ public class DEMFactory {
         final GeoPos geoPos = new GeoPos();
 
         try (ProgressMonitorContext.Scope ignored = ProgressMonitorContext.use(progressMonitor)) {
-            Double alt;
+            double alt;
             boolean valid = false;
             final double[][] v = new double[4][4];
+            final long noDataBits = Double.doubleToLongBits(demNoDataValue);
             GeoidModel geoid = null;    // loaded on the first no-data pixel
             for (int y = y0 - 1; y < maxY; y++) {
                 ProgressMonitorContext.checkCanceled(progressMonitor);
@@ -445,14 +453,14 @@ public class DEMFactory {
 
                     alt = dem.getElevation(geoPos);
 
-                    if (alt.equals(demNoDataValue) && !nodataValueAtSea) {
+                    if (isNoData(alt, noDataBits) && !nodataValueAtSea) {
                         if (geoid == null) {
                             geoid = getGeoidModel(dem);
                         }
-                        alt = (double) geoid.getEGM(geoPos.lat, geoPos.lon, v);
+                        alt = geoid.getEGM(geoPos.lat, geoPos.lon, v);
                     }
 
-                    if (!valid && !alt.equals(demNoDataValue)) {
+                    if (!valid && !isNoData(alt, noDataBits)) {
                         valid = true;
                     }
 

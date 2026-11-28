@@ -42,6 +42,7 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
     private final int width;
     private final int height;
     private Double noDataValue;
+    private final long noDataBits;
 
     private final LandCoverModel model;
     private final ProductReader reader;
@@ -79,6 +80,7 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
             width = 0;
             height = 0;
         }
+        noDataBits = Double.doubleToLongBits(noDataValue);
     }
 
     protected DownloadableFile createContentFile(final File file) {
@@ -118,7 +120,12 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
     }
 
     public void clearCache() {
-        linesCache.clear();
+        if (linesCache != null) {
+            linesCache.clear();
+        }
+        synchronized (indexList) {
+            indexList.clear();
+        }
     }
 
     private CachingObjectArray.ObjectFactory getLineFactory() {
@@ -130,14 +137,22 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
         };
     }
 
+    // Called when a line is loaded. Keeps at most maxLines lines cached by evicting the oldest loaded line.
+    // Before SNAP-4391 the eviction cleared the list position instead of the line number, through a setter
+    // that only fills empty slots, so every line read stayed cached.
     private void updateCache(int index) {
-        indexList.remove((Object) index);
-        indexList.add(0, index);
-        if (indexList.size() > maxLines) {
-            final int i = indexList.size() - 1;
-            linesCache.setObject(i, null);
-            indexList.remove(i);
+        synchronized (indexList) {
+            indexList.remove((Object) index);
+            indexList.add(0, index);
+            if (indexList.size() > maxLines) {
+                final int evictedLine = indexList.remove(indexList.size() - 1);
+                linesCache.removeObject(evictedLine);
+            }
         }
+    }
+
+    static int getMaxCachedLines() {
+        return maxLines;
     }
 
     public boolean getSamples(final int[] x, final int[] y, final double[][] samples) throws Exception {
@@ -146,12 +161,17 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
             final float[] line = (float[]) linesCache.getObject(y[i]);
             for (int j = 0; j < x.length; j++) {
                 samples[i][j] = line[x[j]];
-                if (noDataValue.equals(samples[i][j])) {
+                if (isNoData(samples[i][j])) {
                     samples[i][j] = Double.NaN;
                     allValid = false;
                 }
             }
         }
         return allValid;
+    }
+
+    // same semantics as the former Double.equals: bitwise, so a NaN no-data value matches NaN samples
+    private boolean isNoData(final double sample) {
+        return Double.doubleToLongBits(sample) == noDataBits;
     }
 }

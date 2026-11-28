@@ -47,6 +47,8 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
     protected final ElevationFile[][] elevationFiles;
     protected final Resampling resampling;
     protected final Resampling.Raster resamplingRaster;
+    // getElevation is called per pixel from many threads: one reusable index per thread instead of one per call
+    private final ThreadLocal<Resampling.Index> threadIndex;
 
     private final List<ElevationTile> elevationTileCache = new ArrayList<>(20);
     private int maxCacheSize = 60;
@@ -58,6 +60,8 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
         }
         this.resampling = resamplingMethod;
         this.resamplingRaster = this;
+        final Resampling indexResampling = resamplingMethod;
+        this.threadIndex = ThreadLocal.withInitial(indexResampling::createIndex);
 
         NUM_X_TILES = descriptor.getNumXTiles();
         NUM_Y_TILES = descriptor.getNumYTiles();
@@ -100,13 +104,21 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
             return NO_DATA_VALUE;
         }
 
-        final double elevation;
-        //synchronized(resampling) {
-        Resampling.Index newIndex = resampling.createIndex();
-        resampling.computeCornerBasedIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
-        elevation = resampling.resample(resamplingRaster, newIndex);
-        //}
+        final Resampling.Index index = getThreadIndex();
+        resampling.computeCornerBasedIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, index);
+        final double elevation = resampling.resample(resamplingRaster, index);
         return Double.isNaN(elevation) ? NO_DATA_VALUE : elevation;
+    }
+
+    /**
+     * The calling thread's reusable index for {@link #getResampling()}, so that per-pixel lookups do not
+     * allocate an index per call. It is only valid until the thread's next call, and must not be handed
+     * to another thread.
+     *
+     * @return the calling thread's index for this model's resampling method
+     */
+    protected final Resampling.Index getThreadIndex() {
+        return threadIndex.get();
     }
 
     public abstract double getIndexX(final GeoPos geoPos);
