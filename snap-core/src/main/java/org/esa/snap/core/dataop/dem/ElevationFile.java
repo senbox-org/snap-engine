@@ -53,7 +53,8 @@ public abstract class ElevationFile {
     private boolean localFileExists = false;
     protected boolean remoteFileExists = true;
     private boolean errorInLocalFile = false;
-    protected ElevationTile tile = null;
+    // volatile: getTile() reads it without a lock on every DEM sample, from many threads
+    protected volatile ElevationTile tile = null;
     private FtpDownloader ftp = null;
     private Map<String, Long> fileSizeMap = null;
     private boolean unrecoverableError = false;
@@ -102,14 +103,25 @@ public abstract class ElevationFile {
         // through a Band whose backing Product is gone — yielding garbage.
         try (ProgressMonitorContext.Scope ignored = ProgressMonitorContext.use(progressMonitor)) {
             ProgressMonitorContext.checkCanceled(progressMonitor);
-            if (tile == null || tile.isDisposed()) {
-                tile = null;
-                if (!remoteFileExists && !localFileExists)
-                    return null;
-                getFile(progressMonitor);
-            }
-            return tile;
+            return reloadIfAbsentOrDisposed(progressMonitor);
         }
+    }
+
+    // One lock for the check, the reset and the load, and the result returned from a local: done
+    // unlocked, a second thread that also saw the disposed tile could reset the field after the first
+    // thread had loaded the new tile, and the first would return null - "no DEM here" - for a tile
+    // that exists.
+    private synchronized ElevationTile reloadIfAbsentOrDisposed(ProgressMonitor progressMonitor) throws IOException {
+        final ElevationTile current = tile;
+        if (current != null && !current.isDisposed()) {
+            return current;
+        }
+        tile = null;
+        if (!remoteFileExists && !localFileExists) {
+            return null;
+        }
+        getFile(progressMonitor);
+        return tile;
     }
 
     private boolean isKnownAbsent() {

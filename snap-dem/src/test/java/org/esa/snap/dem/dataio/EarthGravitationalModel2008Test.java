@@ -116,6 +116,71 @@ public class EarthGravitationalModel2008Test {
         assertEquals(field(NUM_LATS - 1, 0) * 0.01f, synthetic.getEGM(-90.0, -180.0), 1e-4f);
     }
 
+    /** The convenience overload uses a per-thread workspace: same result as an explicit one, no allocation. */
+    @Test
+    @com.bc.ceres.annotation.STTM("SNAP-4395")
+    public void testConvenienceGetEGMMatchesWorkspaceOverloadWithoutAllocating() throws Exception {
+        final GeoidModel[] models = egm96OrNull() == null ? new GeoidModel[]{synthetic} : new GeoidModel[]{synthetic, egm96OrNull()};
+        for (GeoidModel model : models) {
+            final double[][] workspace = new double[4][4];
+            for (int k = 0; k < 5000; k++) {
+                final double lat = -89.9 + (k % 1797) * 0.1, lon = -180 + ((k * 37) % 5400) * 0.1;
+                assertEquals(Float.floatToIntBits(model.getEGM(lat, lon, workspace)), Float.floatToIntBits(model.getEGM(lat, lon)));
+            }
+            final com.sun.management.ThreadMXBean bean =
+                    (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+            double sink = 0;
+            final int n = 20000;
+            final long before = bean.getCurrentThreadAllocatedBytes();
+            for (int k = 0; k < n; k++) {
+                sink += model.getEGM(-60 + (k % 1200) * 0.1, -179 + (k % 3000) * 0.1);
+            }
+            final long allocated = bean.getCurrentThreadAllocatedBytes() - before;
+            assertTrue(model.getClass().getSimpleName() + " allocated " + allocated + " bytes (sink " + sink + ")",
+                       allocated < 8L * n);
+        }
+    }
+
+    @Test
+    @com.bc.ceres.annotation.STTM("SNAP-4395")
+    public void testConvenienceGetEGMIsThreadSafe() throws Exception {
+        final int n = 20000;
+        final float[] expected = new float[n];
+        for (int k = 0; k < n; k++) {
+            expected[k] = synthetic.getEGM(-80 + (k % 1600) * 0.1, -180 + (k % 3600) * 0.1, new double[4][4]);
+        }
+        final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            final java.util.List<java.util.concurrent.Future<Integer>> futures = new java.util.ArrayList<>();
+            for (int t = 0; t < 8; t++) {
+                final int offset = t * 1009;
+                futures.add(pool.submit(() -> {
+                    int mismatches = 0;
+                    for (int r = 0; r < n; r++) {
+                        final int k = (offset + r) % n;
+                        if (synthetic.getEGM(-80 + (k % 1600) * 0.1, -180 + (k % 3600) * 0.1) != expected[k]) {
+                            mismatches++;
+                        }
+                    }
+                    return mismatches;
+                }));
+            }
+            for (java.util.concurrent.Future<Integer> f : futures) {
+                assertEquals(0, (int) f.get(60, java.util.concurrent.TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static GeoidModel egm96OrNull() {
+        try {
+            return EarthGravitationalModel96.instance();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     @After
     public void restoreSingleton() {
         EarthGravitationalModel2008.resetForTests(null, null);

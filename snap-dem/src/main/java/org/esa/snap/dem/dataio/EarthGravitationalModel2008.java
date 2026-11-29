@@ -203,8 +203,9 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
         return undulationCm[r * NUM_LONS + c] * 0.01f;
     }
 
+    @Override
     public float getEGM(final double lat, final double lon) {
-        return getEGM(lat, lon, new double[4][4]);
+        return getEGM(lat, lon, GeoidWorkspace.get());
     }
 
     @Override

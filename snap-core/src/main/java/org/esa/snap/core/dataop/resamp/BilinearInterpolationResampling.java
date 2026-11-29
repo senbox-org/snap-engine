@@ -75,9 +75,14 @@ public final class BilinearInterpolationResampling implements Resampling {
 
     public final double resample(final Raster raster, final Index index) throws Exception {
 
-        final int[] x = new int[]{(int) index.i[0], (int) index.i[1]};
-        final int[] y = new int[]{(int) index.j[0], (int) index.j[1]};
-        final double[][] samples = new double[2][2];
+        // scratch arrays live in the per-caller index: this is called once per output pixel
+        final int[] x = index.sampleX(2);
+        final int[] y = index.sampleY(2);
+        x[0] = (int) index.i[0];
+        x[1] = (int) index.i[1];
+        y[0] = (int) index.j[0];
+        y[1] = (int) index.j[1];
+        final double[][] samples = index.samples(2);
 
         if (!raster.getSamples(x, y, samples)) {
             return samples[0][0];
