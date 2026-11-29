@@ -50,6 +50,10 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
     // getElevation is called per pixel from many threads: one reusable index per thread instead of one per call
     private final ThreadLocal<Resampling.Index> threadIndex;
 
+    // see tileAfterDisposal: each repeat reads a freshly loaded tile, so needing more than a few
+    // means other threads evict tiles faster than one sample can be read
+    static final int MAX_READS_OF_DISPOSED_TILE = 8;
+
     private final List<ElevationTile> elevationTileCache = new ArrayList<>(20);
     private int maxCacheSize = 60;
 
@@ -160,14 +164,50 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
     public final double getSample(final double pixelX, final double pixelY) throws Exception {
         final int tileXIndex = (int) (pixelX * NUM_PIXELS_PER_TILE_X_inv);
         final int tileYIndex = (int) (pixelY * NUM_PIXELS_PER_TILE_Y_inv);
-        final ElevationTile tile = elevationFiles[tileXIndex][tileYIndex].getTile();
-        if (tile == null) {
-            return Double.NaN;
+        final ElevationFile file = elevationFiles[tileXIndex][tileYIndex];
+        final int x = (int) (pixelX - tileXIndex * NUM_PIXELS_PER_TILE_X);
+        final int y = (int) (pixelY - tileYIndex * NUM_PIXELS_PER_TILE_Y);
+        ElevationTile tile = file.getTile();
+        for (int attempt = 0; ; attempt++) {
+            if (tile == null) {
+                return Double.NaN;
+            }
+            final double sample;
+            try {
+                sample = tile.getSample(x, y);
+            } catch (Exception e) {
+                tile = tileAfterDisposal(file, tile, attempt, e);
+                continue;
+            }
+            if (!tile.isDisposed()) {
+                return sample == NO_DATA_VALUE ? Double.NaN : sample;
+            }
+            tile = tileAfterDisposal(file, tile, attempt, null);
         }
-        final double sample = tile.getSample((int) (pixelX - tileXIndex * NUM_PIXELS_PER_TILE_X),
-                                             (int) (pixelY - tileYIndex * NUM_PIXELS_PER_TILE_Y));
+    }
 
-        return sample == NO_DATA_VALUE ? Double.NaN : sample;
+    /**
+     * A tile may be disposed by {@link #updateCache}'s eviction on another thread between
+     * {@link ElevationFile#getTile()} handing it out and the read: the read then throws, or returns
+     * a value from a tile being torn down. Tiles mark themselves disposed before tearing down, so a
+     * read whose tile reports disposed afterwards is discarded and repeated on the reloaded tile.
+     * Rethrows {@code failure} when the tile was not disposed (a genuine read error).
+     */
+    private static ElevationTile tileAfterDisposal(final ElevationFile file, final ElevationTile tile,
+                                                   final int attempt, final Exception failure) throws Exception {
+        if (!tile.isDisposed()) {
+            throw failure;
+        }
+        if (attempt >= MAX_READS_OF_DISPOSED_TILE) {
+            final IllegalStateException e = new IllegalStateException(
+                    "DEM tile " + file.getFileName() + " was disposed by cache eviction during each of "
+                    + (attempt + 1) + " reads; the DEM tile cache is too small for the number of threads");
+            if (failure != null) {
+                e.initCause(failure);
+            }
+            throw e;
+        }
+        return file.getTile();
     }
 
     public final boolean getSamples(final int[] xArray, final int[] yArray, final double[][] samples) throws Exception {
@@ -181,7 +221,21 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
             for (int x : xArray) {
                 final int tileXIndex = (int) (x * NUM_PIXELS_PER_TILE_X_inv);
 
-                final ElevationTile tile = elevationFiles[tileXIndex][tileYIndex].getTile();
+                final ElevationFile file = elevationFiles[tileXIndex][tileYIndex];
+                final int pixelX = x - tileXIndex * NUM_PIXELS_PER_TILE_X;
+                ElevationTile tile = file.getTile();
+                for (int attempt = 0; tile != null; attempt++) {
+                    try {
+                        samples[i][j] = tile.getSample(pixelX, pixelY);
+                    } catch (Exception e) {
+                        tile = tileAfterDisposal(file, tile, attempt, e);
+                        continue;
+                    }
+                    if (!tile.isDisposed()) {
+                        break;
+                    }
+                    tile = tileAfterDisposal(file, tile, attempt, null);
+                }
                 if (tile == null) {
                     samples[i][j] = Double.NaN;
                     allValid = false;
@@ -189,7 +243,6 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
                     continue;
                 }
 
-                samples[i][j] = tile.getSample(x - tileXIndex * NUM_PIXELS_PER_TILE_X, pixelY);
                 if (samples[i][j] == NO_DATA_VALUE) {
                     samples[i][j] = Double.NaN;
                     allValid = false;

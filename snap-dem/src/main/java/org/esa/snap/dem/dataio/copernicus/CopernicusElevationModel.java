@@ -29,16 +29,23 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
     // download then applies to DEMs created afterwards instead of switching geoids part-way through a product.
     private volatile GeoidModel geoid;
 
+    // DEM memory: the row blocks of all this model's tiles, whichever tiles they belong to
+    private final CopernicusBlockBudget blockBudget = CopernicusBlockBudget.fromPreferences();
+
     public CopernicusElevationModel(final ElevationModelDescriptor descriptor, final Resampling resamplingMethod) {
         super(descriptor, resamplingMethod);
-        // A tile is filled one aligned block at a time and kept until the tile is evicted, so the
-        // number of cached tiles is what bounds DEM memory: at 30 m a fully covered tile holds
-        // 3600 x 3600 floats (49.4 MiB). The default matches BaseElevationModel and SNAP 13;
-        // lower it to cap DEM memory on a small heap. Never below 1: updateCache() evicts down to
-        // the bound immediately after inserting, so a bound of 0 would dispose every tile at the
-        // moment it is handed out and fail every read.
+        // DEM memory is bounded by the block budget (snap.dem.copernicus.maxCacheMB), not by this
+        // tile count: a tile retains only the blocks the budget lets it keep. The count still bounds
+        // open GeoTIFF readers. The default matches BaseElevationModel and SNAP 13. Never below 1:
+        // updateCache() evicts down to the bound immediately after inserting, so a bound of 0 would
+        // dispose every tile at the moment it is handed out and fail every read.
         setMaxCacheSize(Math.max(1,
                 Config.instance().preferences().getInt("snap.dem.copernicus.maxCachedTiles", 60)));
+    }
+
+    /** The memory budget shared by the row blocks of all this model's Copernicus tiles. */
+    public CopernicusBlockBudget getBlockBudget() {
+        return blockBudget;
     }
 
     /** The geoid this DEM's heights are converted with; see {@link #geoid}. */

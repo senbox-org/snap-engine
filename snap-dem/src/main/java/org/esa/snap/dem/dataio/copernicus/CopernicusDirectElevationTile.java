@@ -7,6 +7,7 @@ import org.esa.snap.dem.dataio.GeoidModel;
 import org.esa.snap.runtime.Config;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.logging.Level;
 
@@ -14,11 +15,15 @@ import java.util.logging.Level;
 /**
  * Holds one Copernicus DEM tile, read straight from its GeoTIFF.
  * <p>
- * The tile is filled one row block at a time on first touch and never evicted, so no row is ever
- * decoded twice for the life of the tile. Block height follows the source's own internal tiling
- * (1024 rows for the 30 m DEM, the whole image for the 90 m DEM): a partial read of a tiled
- * GeoTIFF decodes every internal tile it overlaps, so smaller blocks would repeat that work,
- * while larger ones would decode rows nobody asked for.
+ * The tile is filled one row block at a time on first touch. Block height follows the source's
+ * own internal tiling (1024 rows for the 30 m DEM, the whole image for the 90 m DEM): a partial
+ * read of a tiled GeoTIFF decodes every internal tile it overlaps, so smaller blocks would repeat
+ * that work, while larger ones would decode rows nobody asked for.
+ * <p>
+ * Loaded blocks count against the model's {@link CopernicusBlockBudget}, shared by all tiles of
+ * one {@link CopernicusElevationModel}. When the budget is exceeded it drops the least recently
+ * used blocks of any tile; a dropped block is simply read again on its next touch. Without a
+ * budget (a tile built for another model, as in tests) blocks are kept for the life of the tile.
  * <p>
  * Reads of an already loaded block take no lock. Only the first touch of a block synchronizes,
  * which also serialises access to the single-threaded GeoTIFF reader underneath.
@@ -48,9 +53,13 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
     private final int tileYIndex;
     private final int blockRows;
     private final boolean useDEMGravitationalModel;
+    private final CopernicusBlockBudget budget;
 
     /** One entry per row block, published by {@link AtomicReferenceArray} once fully built. */
     private final AtomicReferenceArray<float[]> blocks;
+
+    /** Per block: read since the budget last looked at it (the second chance of its CLOCK eviction). */
+    private final AtomicIntegerArray referenced;
 
     private volatile boolean disposed;
 
@@ -67,9 +76,8 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         if (Config.instance().preferences().get(RETIRED_CACHE_BYTES_KEY, null) != null
                 && RETIRED_KEY_WARNED.compareAndSet(false, true)) {
             SystemUtils.LOG.warning(RETIRED_CACHE_BYTES_KEY + " is no longer used and is being ignored."
-                    + " Copernicus DEM tiles are now filled one aligned row block at a time and kept for"
-                    + " the life of the tile. Bound total DEM memory with"
-                    + " snap.dem.copernicus.maxCachedTiles instead.");
+                    + " Copernicus DEM tiles are now filled one aligned row block at a time. Bound total"
+                    + " DEM memory with " + CopernicusBlockBudget.MAX_CACHE_MB_KEY + " instead.");
         }
         return Config.instance().preferences().getInt(BLOCK_ROWS_KEY, 0);
     }
@@ -84,6 +92,19 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
                                   final int targetWidth, final int targetHeight,
                                   final int tileXIndex, final int tileYIndex,
                                   final int blockRowsOverride, final boolean useDEMGravitationalModel) {
+        this(demModel, source, targetWidth, targetHeight, tileXIndex, tileYIndex, blockRowsOverride,
+             useDEMGravitationalModel, CopernicusBlockBudget.of(demModel));
+    }
+
+    /**
+     * @param budget the block budget to count loaded blocks against, or {@code null} to keep every
+     *               loaded block for the life of the tile
+     */
+    CopernicusDirectElevationTile(final ElevationModel demModel, final CopernicusTileSource source,
+                                  final int targetWidth, final int targetHeight,
+                                  final int tileXIndex, final int tileYIndex,
+                                  final int blockRowsOverride, final boolean useDEMGravitationalModel,
+                                  final CopernicusBlockBudget budget) {
         this.demModel = demModel;
         this.source = source;
         sourceWidth = source.getWidth();
@@ -93,8 +114,11 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         this.tileXIndex = tileXIndex;
         this.tileYIndex = tileYIndex;
         this.useDEMGravitationalModel = useDEMGravitationalModel;
+        this.budget = budget;
         this.blockRows = computeBlockRows(source, targetHeight, blockRowsOverride);
-        blocks = new AtomicReferenceArray<>((targetHeight + blockRows - 1) / blockRows);
+        final int numBlocks = (targetHeight + blockRows - 1) / blockRows;
+        blocks = new AtomicReferenceArray<>(numBlocks);
+        referenced = new AtomicIntegerArray(numBlocks);
         warnIfOverrideAdjusted(source, targetHeight, blockRowsOverride, blockRows);
     }
 
@@ -164,9 +188,11 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
             // normal. CopernicusTileSource.close() carries no repeat-call contract of its own.
             return;
         }
+        // Marked before the blocks are dropped: BaseElevationModel re-reads any sample whose tile
+        // reports disposed after the read, so a read overlapping this teardown must see the flag.
+        disposed = true;
         clearCache();
         source.close();
-        disposed = true;
     }
 
     @Override
@@ -174,11 +200,13 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         final int blockIndex = pixelY / blockRows;
         final float[] block = blocks.get(blockIndex);
         if (block != null) {
-            // Loaded blocks are immutable, so this needs no lock. It deliberately does not
-            // re-check disposed: a thread that already holds the block reference reads valid
-            // data even if the tile is disposed underneath it. That window is one array read
-            // wide - dispose() clears the blocks first, so every later read takes the slow path
-            // below and throws there, exactly as it did before this class was reworked.
+            // Loaded blocks are immutable, so this needs no lock, and a thread holding the block
+            // reads valid data even if the budget drops the block or the tile is disposed right
+            // after. The reference bit is written only when it is clear, so a block in steady use
+            // costs one read here, not a write per sample.
+            if (budget != null && referenced.get(blockIndex) == 0) {
+                referenced.lazySet(blockIndex, 1);
+            }
             return block[(pixelY - blockIndex * blockRows) * targetWidth + pixelX];
         }
         return loadBlockAndGetSample(blockIndex, pixelX, pixelY);
@@ -194,6 +222,11 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
             final int blockStartY = blockIndex * blockRows;
             block = loadRows(blockStartY, Math.min(blockRows, targetHeight - blockStartY));
             blocks.set(blockIndex, block);
+            referenced.set(blockIndex, 0);
+            if (budget != null) {
+                // Lock order is always tile, then budget; the budget never takes a tile's lock.
+                budget.loaded(this, blockIndex, (long) block.length * Float.BYTES);
+            }
             if (SystemUtils.LOG.isLoggable(Level.FINE)) {
                 SystemUtils.LOG.fine("Copernicus DEM tile " + tileXIndex + '/' + tileYIndex
                         + ": loaded rows " + blockStartY + ".." + (blockStartY + block.length / targetWidth - 1)
@@ -204,10 +237,30 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         return block[(pixelY - blockIndex * blockRows) * targetWidth + pixelX];
     }
 
+    /**
+     * Called by the budget, under the budget's lock and without this tile's: whether the block
+     * was read since the last call, clearing the mark. A block not read again gets evicted.
+     */
+    boolean takeReferenced(final int blockIndex) {
+        return referenced.getAndSet(blockIndex, 0) != 0;
+    }
+
+    /**
+     * Called by the budget, under the budget's lock and without this tile's: drops the block. A
+     * reader that already holds the array keeps valid data; the next touch reads it again.
+     */
+    void evictBlock(final int blockIndex) {
+        blocks.set(blockIndex, null);
+    }
+
     @Override
     public synchronized void clearCache() {
         for (int i = 0; i < blocks.length(); i++) {
             blocks.set(i, null);
+            referenced.set(i, 0);
+        }
+        if (budget != null) {
+            budget.forget(this);
         }
     }
 

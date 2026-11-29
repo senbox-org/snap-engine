@@ -32,6 +32,12 @@ public interface ElevationTile {
      * cached reference rather than handing out a half-disposed tile, since
      * LRU eviction in {@link BaseElevationModel#updateCache} disposes tiles
      * while the {@link ElevationFile} still holds a reference to them.
+     * <p>
+     * Eviction can also dispose a tile while another thread is reading it.
+     * {@link BaseElevationModel} therefore discards and repeats any read whose
+     * tile reports disposed once the read has finished. For that to be sound an
+     * implementation must return {@code true} here <em>before</em>
+     * {@link #dispose()} tears down anything a concurrent read could observe.
      */
     default boolean isDisposed() {
         return false;
