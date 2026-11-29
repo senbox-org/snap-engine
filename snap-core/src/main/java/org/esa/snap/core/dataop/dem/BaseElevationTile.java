@@ -56,11 +56,14 @@ public class BaseElevationTile implements ElevationTile {
     }
 
     public final float getSample(final int pixelX, final int pixelY) throws Exception {
-        if (objectArray == null) {
-            objectArray = new float[bandHeight + 1][];
+        // one read of the field: a concurrent clearCache() must not null it between the check and the use
+        float[][] lines = objectArray;
+        if (lines == null) {
+            lines = new float[bandHeight + 1][];
+            objectArray = lines;
         }
 
-        float[] line = objectArray[pixelY];
+        float[] line = lines[pixelY];
         if (line == null) {
             // check only when a line has to be read, not per sample
             ProgressMonitorContext.checkCanceled();
@@ -68,18 +71,20 @@ public class BaseElevationTile implements ElevationTile {
             if (useDEMGravitationalModel) {
                 addGravitationalModel(pixelY, line);
             }
-            objectArray[pixelY] = line;
+            lines[pixelY] = line;
         }
         return line[pixelX];
     }
 
     public void dispose() {
+        // Marked first: BaseElevationModel re-reads any sample whose tile reports disposed after the
+        // read, so a read that overlaps the teardown below must already see the flag when it finishes.
+        disposed = true;
         clearCache();
         if (product != null) {
             product.dispose();
             product = null;
         }
-        disposed = true;
     }
 
     @Override
