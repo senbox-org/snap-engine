@@ -16,6 +16,8 @@
 
 package org.esa.snap.core.dataop.resamp;
 
+import java.util.Arrays;
+
 /**
  * An interface used to implement different resampling strategies.
  *
@@ -138,6 +140,8 @@ public interface Resampling {
 
     /**
      * An index is used to provide resampling information at a given raster position x,y.
+     * It also holds the scratch buffers of {@link Resampling#resample}, so an index must be used by one
+     * thread at a time; create one per caller (for example per tile, or per thread with a ThreadLocal).
      */
     final class Index {
 
@@ -170,6 +174,56 @@ public interface Resampling {
 
         public static double crop(double i, double max) {
             return (i < 0) ? 0 : (i > max) ? max : i;
+        }
+
+        // Scratch buffers of resample(), allocated on first use and reused afterwards so that resampling does
+        // not allocate per call. Like the index fields themselves, they make an Index a per-caller object:
+        // an Index must not be used by two threads at the same time (Resampling instances can be shared).
+        private int[] sampleX;
+        private int[] sampleY;
+        private double[][] samples;
+        private double[] work;
+
+        /** Scratch x coordinates for {@link Raster#getSamples}, of length n (contents undefined). */
+        int[] sampleX(final int n) {
+            int[] a = sampleX;
+            if (a == null || a.length != n) {
+                sampleX = a = new int[n];
+            }
+            return a;
+        }
+
+        /** Scratch y coordinates for {@link Raster#getSamples}, of length n (contents undefined). */
+        int[] sampleY(final int n) {
+            int[] a = sampleY;
+            if (a == null || a.length != n) {
+                sampleY = a = new int[n];
+            }
+            return a;
+        }
+
+        /**
+         * Scratch n x n sample array for {@link Raster#getSamples}, zero-filled like a new array, so that a raster
+         * which leaves slots unwritten gives the same result as with a freshly allocated array.
+         */
+        double[][] samples(final int n) {
+            final double[][] a = samples;
+            if (a == null || a.length != n) {
+                return samples = new double[n][n];
+            }
+            for (double[] row : a) {
+                Arrays.fill(row, 0.0);
+            }
+            return a;
+        }
+
+        /** Scratch work array of length n (contents undefined). */
+        double[] work(final int n) {
+            double[] a = work;
+            if (a == null || a.length != n) {
+                work = a = new double[n];
+            }
+            return a;
         }
     }
 }

@@ -20,21 +20,32 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
 
     private final static GeoTiffProductReaderPlugIn plugIn = new GeoTiffProductReaderPlugIn();
 
+    // per-thread index for the nearest-neighbour lookups next to a resolution step (see getElevation)
+    private static final ThreadLocal<Resampling.Index> NEAREST_INDEX =
+            ThreadLocal.withInitial(Resampling.NEAREST_NEIGHBOUR::createIndex);
+
     // Chosen once per model, so all heights of one product (every tile and the sea fill) use the same geoid:
     // EGM2008, or EGM96 while the EGM2008 grid cannot be loaded. A later successful retry of the EGM2008
     // download then applies to DEMs created afterwards instead of switching geoids part-way through a product.
     private volatile GeoidModel geoid;
 
+    // DEM memory: the row blocks of all this model's tiles, whichever tiles they belong to
+    private final CopernicusBlockBudget blockBudget = CopernicusBlockBudget.fromPreferences();
+
     public CopernicusElevationModel(final ElevationModelDescriptor descriptor, final Resampling resamplingMethod) {
         super(descriptor, resamplingMethod);
-        // A tile is filled one aligned block at a time and kept until the tile is evicted, so the
-        // number of cached tiles is what bounds DEM memory: at 30 m a fully covered tile holds
-        // 3600 x 3600 floats (49.4 MiB). The default matches BaseElevationModel and SNAP 13;
-        // lower it to cap DEM memory on a small heap. Never below 1: updateCache() evicts down to
-        // the bound immediately after inserting, so a bound of 0 would dispose every tile at the
-        // moment it is handed out and fail every read.
+        // DEM memory is bounded by the block budget (snap.dem.copernicus.maxCacheMB), not by this
+        // tile count: a tile retains only the blocks the budget lets it keep. The count still bounds
+        // open GeoTIFF readers. The default matches BaseElevationModel and SNAP 13. Never below 1:
+        // updateCache() evicts down to the bound immediately after inserting, so a bound of 0 would
+        // dispose every tile at the moment it is handed out and fail every read.
         setMaxCacheSize(Math.max(1,
                 Config.instance().preferences().getInt("snap.dem.copernicus.maxCachedTiles", 60)));
+    }
+
+    /** The memory budget shared by the row blocks of all this model's Copernicus tiles. */
+    public CopernicusBlockBudget getBlockBudget() {
+        return blockBudget;
     }
 
     /** The geoid this DEM's heights are converted with; see {@link #geoid}. */
@@ -98,11 +109,11 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
         final double elevation;
         // use nearest resampling if we are close to a resolution step
         if (closeTo50 || closeTo60 || closeTo70 || closeTo75 || closeTo80 || closeTo85) {
-            final Resampling.Index newIndex = Resampling.NEAREST_NEIGHBOUR.createIndex();
+            final Resampling.Index newIndex = NEAREST_INDEX.get();
             Resampling.NEAREST_NEIGHBOUR.computeIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
             elevation = Resampling.NEAREST_NEIGHBOUR.resample(resamplingRaster, newIndex);
         } else {
-            Resampling.Index newIndex = resampling.createIndex();
+            final Resampling.Index newIndex = getThreadIndex();
             resampling.computeCornerBasedIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
             elevation = resampling.resample(resamplingRaster, newIndex);
         }

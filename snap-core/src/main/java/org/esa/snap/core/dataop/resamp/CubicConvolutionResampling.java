@@ -80,9 +80,9 @@ final class CubicConvolutionResampling implements Resampling {
     public final double resample(final Raster raster,
                                  final Index index) throws Exception {
 
-        final int[] x = new int[4];
-        final int[] y = new int[4];
-        final double[][] samples = new double[4][4];
+        final int[] x = index.sampleX(4);
+        final int[] y = index.sampleY(4);
+        final double[][] samples = index.samples(4);
 
         for (int i = 0; i < 4; i++) {
             x[i] = (int) index.i[i];
