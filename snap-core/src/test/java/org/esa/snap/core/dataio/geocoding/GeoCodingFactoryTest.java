@@ -3,10 +3,10 @@ package org.esa.snap.core.dataio.geocoding;
 import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.multilevel.MultiLevelImage;
 import org.esa.snap.core.dataio.geocoding.forward.PixelForward;
+import org.esa.snap.core.dataio.geocoding.forward.TiePointBilinearForward;
 import org.esa.snap.core.dataio.geocoding.inverse.PixelQuadTreeInverse;
-import org.esa.snap.core.datamodel.Band;
-import org.esa.snap.core.datamodel.GeoPos;
-import org.esa.snap.core.datamodel.PixelPos;
+import org.esa.snap.core.dataio.geocoding.inverse.TiePointInverse;
+import org.esa.snap.core.datamodel.*;
 import org.junit.Test;
 
 import java.awt.*;
@@ -14,8 +14,7 @@ import java.awt.image.Raster;
 import java.awt.image.RenderedImage;
 import java.io.IOException;
 
-import static org.esa.snap.core.dataio.geocoding.MERIS.MER_FSG_LAT;
-import static org.esa.snap.core.dataio.geocoding.MERIS.MER_FSG_LON;
+import static org.esa.snap.core.dataio.geocoding.MERIS.*;
 import static org.esa.snap.core.dataio.geocoding.OLCI.OLCI_L2_LAT;
 import static org.esa.snap.core.dataio.geocoding.OLCI.OLCI_L2_LON;
 import static org.esa.snap.core.dataio.geocoding.S3_SYN.SLSTR_OL_LAT;
@@ -147,6 +146,67 @@ public class GeoCodingFactoryTest {
         verify(latRenderedImage, times(1)).getData();
         verify(lonRenderedImage, times(1)).getData();
     }
+
+    // @todo 2 tb/tb add test for ComponentGeoCoding createPixelGeoCoding(double[] latitudes, double[] longitudes, int rasterWidth, int rasterHeight)
+
+    @Test
+    @STTM("SNAP-1642")
+    public void testCreateTiePointGeoCoding() throws IOException {
+        final Product product = mock(Product.class);
+        when(product.getSceneRasterWidth()).thenReturn(65);
+        when(product.getSceneRasterHeight()).thenReturn(65);
+
+        final TiePointGrid longitudeTiePoints = mock(TiePointGrid.class);
+        final MultiLevelImage geoPhysLonImage = mock(MultiLevelImage.class);
+        final RenderedImage lonRenderedImage = mock(RenderedImage.class);
+        final Raster lonRaster = mock(Raster.class);
+
+        when(longitudeTiePoints.getRasterWidth()).thenReturn(5);
+        when(longitudeTiePoints.getRasterHeight()).thenReturn(5);
+        when(longitudeTiePoints.getSubSamplingX()).thenReturn(16.0);
+        when(longitudeTiePoints.getSubSamplingY()).thenReturn(16.0);
+        when(longitudeTiePoints.getOffsetX()).thenReturn(0.5);
+        when(longitudeTiePoints.getOffsetY()).thenReturn(0.5);
+
+        when(longitudeTiePoints.getGeophysicalImage()).thenReturn(geoPhysLonImage);
+        when(geoPhysLonImage.getImage(0)).thenReturn(lonRenderedImage);
+        when(lonRenderedImage.getData()).thenReturn(lonRaster);
+        when(lonRaster.getPixels(anyInt(),anyInt(), anyInt(), anyInt(), any(double[].class))).thenReturn(MER_RR_LON);
+        when(longitudeTiePoints.getProduct()).thenReturn(product);
+
+        final TiePointGrid latitudeTiePoints = mock(TiePointGrid.class);
+        final MultiLevelImage geoPhysLatImage = mock(MultiLevelImage.class);
+        final RenderedImage latRenderedImage = mock(RenderedImage.class);
+        final Raster latRaster = mock(Raster.class);
+
+        when(latitudeTiePoints.getGeophysicalImage()).thenReturn(geoPhysLatImage);
+        when(geoPhysLatImage.getImage(0)).thenReturn(latRenderedImage);
+        when(latRenderedImage.getData()).thenReturn(latRaster);
+        when(latRaster.getPixels(anyInt(),anyInt(), anyInt(), anyInt(), any(double[].class))).thenReturn(MER_RR_LAT);
+
+        final ComponentGeoCoding geoCoding =  GeoCodingFactory.createTiePointGeoCoding(latitudeTiePoints, longitudeTiePoints);
+        assertNotNull(geoCoding);
+        assertTrue(geoCoding.getForwardCoding() instanceof TiePointBilinearForward);
+        assertTrue(geoCoding.getInverseCoding() instanceof TiePointInverse);
+
+        final GeoPos geoPos = geoCoding.getGeoPos(new PixelPos(12.5, 18.5), null);
+        assertEquals(18.08316731452942, geoPos.lon, 1e-8);
+        assertEquals(72.01889371871948, geoPos.lat, 1e-8);
+
+        final PixelPos pixelPos = geoCoding.getPixelPos(new GeoPos(72.01889371871948, 18.08316731452942), null);
+        assertEquals(12.491714180753334, pixelPos.x, 1e-8);
+        assertEquals(18.49682387630975, pixelPos.y, 1e-8);
+
+        verify(latitudeTiePoints, times(1)).loadRasterData();
+        verify(longitudeTiePoints, times(1)).loadRasterData();
+        verify(latitudeTiePoints, times(1)).getGeophysicalImage();
+        verify(longitudeTiePoints, times(1)).getGeophysicalImage();
+        verify(geoPhysLatImage, times(1)).getImage(0);
+        verify(geoPhysLonImage, times(1)).getImage(0);
+        verify(latRenderedImage, times(1)).getData();
+        verify(lonRenderedImage, times(1)).getData();
+    }
+
 
     @Test
     @STTM("SNAP-1585")
