@@ -159,6 +159,16 @@ public class BandArithmeticTest {
     }
 
     @Test
+    @STTM("SNAP-389")
+    public void testParseExpressionWithIntegerMinValue() throws ParseException {
+        Term term = BandArithmetic.parseExpression("b1 == -2147483648", product1);
+
+        RasterDataSymbol[] symbols = BandArithmetic.getRefRasterDataSymbols(term);
+        assertEquals(1, symbols.length);
+        assertEquals("b1", symbols[0].getName());
+    }
+
+    @Test
     public void testAreRastersEqualInSize() throws ParseException {
         String[] compatibleExpressions = new String[]{"b1", "b2"};
         final Band anotherBand = new Band("anotherBand", ProductData.TYPE_UINT8, width + 1, height);

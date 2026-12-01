@@ -581,29 +581,37 @@ public final class ParserImpl implements Parser {
     private Term parseUnary(final boolean required) throws ParseException {
         Term t1 = null;
         final int tt = tokenizer.next();
-        if (tt == '+') {
-            Term t2 = parseUnary(true);
-            if (t2.isI() || t2.isD()) {
-                t1 = t2;
-            } else if (!isTypeChecking()) {
-                t1 = t2;
+        if (tt == '+' || tt == '-') {
+            final int sign = tt == '-' ? -1 : 1;
+            final int nextTokenType = tokenizer.next();
+            if (isIntegerToken(nextTokenType)) {
+                t1 = new Term.ConstI(convertIntegerToken(sign));
             } else {
-                reportTypeErrorN1("'+'");
-            }
-        } else if (tt == '-') {
-            Term t2 = parseUnary(true);
-            if (t2 instanceof Term.ConstI) {
-                t1 = new Term.ConstI(-((Term.ConstI) t2).getValue());
-            } else if (t2 instanceof Term.ConstD) {
-                t1 = new Term.ConstD(-((Term.ConstD) t2).getValue());
-            } else if (t2.isI()) {
-                t1 = new Term.Neg(Term.TYPE_I, t2);
-            } else if (t2.isD()) {
-                t1 = new Term.Neg(Term.TYPE_D, t2);
-            } else if (!isTypeChecking()) {
-                t1 = new Term.Neg(t2);
-            } else {
-                reportTypeErrorN1("'-'");
+                tokenizer.pushBack();
+                Term t2 = parseUnary(true);
+                if (tt == '+') {
+                    if (t2.isI() || t2.isD()) {
+                        t1 = t2;
+                    } else if (!isTypeChecking()) {
+                        t1 = t2;
+                    } else {
+                        reportTypeErrorN1("'+'");
+                    }
+                } else {
+                    if (t2 instanceof Term.ConstI) {
+                        t1 = new Term.ConstI(-((Term.ConstI) t2).getValue());
+                    } else if (t2 instanceof Term.ConstD) {
+                        t1 = new Term.ConstD(-((Term.ConstD) t2).getValue());
+                    } else if (t2.isI()) {
+                        t1 = new Term.Neg(Term.TYPE_I, t2);
+                    } else if (t2.isD()) {
+                        t1 = new Term.Neg(Term.TYPE_D, t2);
+                    } else if (!isTypeChecking()) {
+                        t1 = new Term.Neg(t2);
+                    } else {
+                        reportTypeErrorN1("'-'");
+                    }
+                }
             }
         } else if (tt == '!' || isKeyword("not")) {
             Term t2 = parseUnary(true);
@@ -653,12 +661,8 @@ public final class ParserImpl implements Parser {
         int tt = tokenizer.next();
         if (tt == Tokenizer.TT_DOUBLE) {
             t1 = new Term.ConstD(convertDoubleToken());
-        } else if (tt == Tokenizer.TT_INT) {
-            t1 = new Term.ConstI(convertIntToken());
-        } else if (tt == Tokenizer.TT_HEX_INT) {
-            t1 = new Term.ConstI(convertHexIntToken());
-        } else if (tt == Tokenizer.TT_OCT_INT) {
-            t1 = new Term.ConstI(convertOctIntToken());
+        } else if (isIntegerToken(tt)) {
+            t1 = new Term.ConstI(convertIntegerToken(1));
         } else if (tt == Tokenizer.TT_STRING) {
             t1 = new Term.ConstS(convertStringToken());
         } else if (tt == Tokenizer.TT_KEYWORD) {
@@ -947,51 +951,47 @@ public final class ParserImpl implements Parser {
         return 0.0;
     }
 
-    private int convertHexIntToken() throws ParseException {
+    private int convertIntegerToken(final int sign) throws ParseException {
         final String token = tokenizer.getToken();
+        final String number;
+        final int radix;
+        final String constantType;
+        final String tokenType;
+
+        if (tokenizer.getType() == Tokenizer.TT_HEX_INT) {
+            number = token.substring(2); // skip '0x' prefix
+            radix = 16;
+            constantType = "Hexadecimal";
+            tokenType = "hexadecimal";
+        } else if (tokenizer.getType() == Tokenizer.TT_OCT_INT) {
+            number = token.substring(1); // skip leading '0'
+            radix = 8;
+            constantType = "Octal";
+            tokenType = "octal";
+        } else {
+            number = token;
+            radix = 10;
+            constantType = "Integer";
+            tokenType = "integer";
+        }
+
         try {
-            String hexPart = token.substring(2); // skip '0x' prefix
-            long l = Long.parseLong(hexPart, 16);
-            if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) {
-                return (int) l;
+            final long magnitude = Long.parseLong(number, radix);
+            final long value = sign * magnitude;
+            if (value >= Integer.MIN_VALUE && value <= Integer.MAX_VALUE) {
+                return (int) value;
             } else {
-                reportError("Hexadecimal constant '" + token + "' is out of range."); /*I18N*/
+                final String signedToken = sign == -1 ? "-" + token : token;
+                reportError(constantType + " constant '" + signedToken + "' is out of range."); /*I18N*/
             }
         } catch (NumberFormatException e) {
-            reportError("Token '" + token + "' is not a valid hexadecimal constant."); /*I18N*/
+            reportError("Token '" + token + "' is not a valid " + tokenType + " constant."); /*I18N*/
         }
         return 0;
     }
 
-    private int convertOctIntToken() throws ParseException {
-        final String token = tokenizer.getToken();
-        try {
-            String octPart = token.substring(1); // skip '0' prefix
-            long l = Long.parseLong(octPart, 8);
-            if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) {
-                return (int) l;
-            } else {
-                reportError("Octal constant '" + token + "' is out of range."); /*I18N*/
-            }
-        } catch (NumberFormatException e) {
-            reportError("Token '" + token + "' is not a valid octal constant."); /*I18N*/
-        }
-        return 0;
-    }
-
-    private int convertIntToken() throws ParseException {
-        String token = tokenizer.getToken();
-        try {
-            long l = Long.parseLong(token);
-            if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) {
-                return (int) l;
-            } else {
-                reportError("Integer constant '" + token + "' is out of range."); /*I18N*/
-            }
-        } catch (NumberFormatException e) {
-            reportError("Token  '" + token + "' is not a valid integer constant."); /*I18N*/
-        }
-        return 0;
+    private static boolean isIntegerToken(final int tokenType) {
+        return tokenType == Tokenizer.TT_INT || tokenType == Tokenizer.TT_HEX_INT || tokenType == Tokenizer.TT_OCT_INT;
     }
 
     private boolean isSpecial(final String special) {
