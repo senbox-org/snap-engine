@@ -1,5 +1,6 @@
 package org.esa.snap.core.jexp.impl;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.jexp.EvalEnv;
 import org.esa.snap.core.jexp.Parser;
 import org.esa.snap.core.jexp.Term;
@@ -26,6 +27,7 @@ public class FunctionsTest {
     }
 
     @Test
+    @STTM("SNAP-389")
     public void testBitSet() throws Exception {
         assertTrue(Functions.BIT_SET.evalB(env, new Term[]{
                 parser.parse("1"),
@@ -42,7 +44,7 @@ public class FunctionsTest {
         }));
 
         assertTrue(Functions.BIT_SET.evalB(env, new Term[]{
-                parser.parse("-2147483647 - 1"), // Actually this -2147483648 (0x80000000) but due to bug SNAP-389 the workaround must be used
+                parser.parse("-2147483648"),
                 parser.parse("31")
         }));
 
