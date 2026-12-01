@@ -3,10 +3,14 @@ package org.esa.snap.core.dataio.geocoding;
 import org.esa.snap.core.dataio.ProductSubsetDef;
 import org.esa.snap.core.dataio.geocoding.forward.PixelForward;
 import org.esa.snap.core.dataio.geocoding.forward.PixelInterpolatingForward;
+import org.esa.snap.core.dataio.geocoding.forward.TiePointBilinearForward;
 import org.esa.snap.core.dataio.geocoding.inverse.PixelQuadTreeInverse;
+import org.esa.snap.core.dataio.geocoding.inverse.TiePointInverse;
 import org.esa.snap.core.dataio.geocoding.util.EllipsoidDistance;
 import org.esa.snap.core.datamodel.Band;
+import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.Scene;
+import org.esa.snap.core.datamodel.TiePointGrid;
 import org.esa.snap.core.util.ProductUtils;
 import org.esa.snap.core.util.math.MathUtils;
 import org.esa.snap.runtime.Config;
@@ -36,7 +40,7 @@ public class GeoCodingFactory {
     public static ComponentGeoCoding createPixelGeoCoding(final Band latBand, final Band lonBand, double rasterResolutionInKm) throws IOException {
         final GeoRaster geoRaster = getGeoRaster(latBand, lonBand, rasterResolutionInKm);
 
-        return createAndInitialize(geoRaster);
+        return createAndInitializePixelCoding(geoRaster);
     }
 
     /**
@@ -52,16 +56,43 @@ public class GeoCodingFactory {
     public static ComponentGeoCoding createPixelGeoCoding(final Band latBand, final Band lonBand) throws IOException {
         final GeoRaster geoRaster = getGeoRaster(latBand, lonBand);
 
-        return createAndInitialize(geoRaster);
+        return createAndInitializePixelCoding(geoRaster);
     }
 
     public static ComponentGeoCoding createPixelGeoCoding(double[] latitudes, double[] longitudes, int rasterWidth, int rasterHeight) throws IOException {
         final double rasterResolutionInKm = estimateGroundResolutionInKm(latitudes, longitudes, rasterWidth, rasterHeight);
 
-        final GeoRaster geoRaster =  new GeoRaster(longitudes, latitudes, "longitude", "latitude",
+        final GeoRaster geoRaster = new GeoRaster(longitudes, latitudes, "longitude", "latitude",
                 rasterWidth, rasterHeight, rasterResolutionInKm);
 
-        return createAndInitialize(geoRaster);
+        return createAndInitializePixelCoding(geoRaster);
+    }
+
+    public static ComponentGeoCoding createTiePointGeoCoding(TiePointGrid latitude, TiePointGrid longitude) throws IOException {
+        longitude.loadRasterData();
+        latitude.loadRasterData();
+
+        final int rasterWidth = longitude.getRasterWidth();
+        final int rasterHeight = longitude.getRasterHeight();
+        final int size = rasterWidth * rasterHeight;
+
+        final double[] longitudes = longitude.getGeophysicalImage().getImage(0).getData()
+                .getPixels(0, 0, rasterWidth, rasterHeight, new double[size]);
+        final double[] latitudes = latitude.getGeophysicalImage().getImage(0).getData()
+                .getPixels(0, 0, rasterWidth, rasterHeight, new double[size]);
+
+        double rasterResolutionInKm = estimateGroundResolutionInKm(latitudes, longitudes, rasterWidth, rasterHeight);
+        rasterResolutionInKm /= longitude.getSubSamplingX();
+
+        final Product product = longitude.getProduct();
+        final int sceneRasterWidth = product.getSceneRasterWidth();
+        final int sceneRasterHeight = product.getSceneRasterHeight();
+
+
+        final GeoRaster geoRaster = new GeoRaster(longitudes, latitudes, longitude.getName(), latitude.getName(),
+                rasterWidth, rasterHeight, sceneRasterWidth, sceneRasterHeight, rasterResolutionInKm,
+                longitude.getOffsetX(), longitude.getOffsetY(), longitude.getSubSamplingX(), longitude.getSubSamplingY());
+        return createAndInitializeTiePointCoding(geoRaster);
     }
 
     public static Band createSubset(Band sourceBand, Scene targetScene, ProductSubsetDef subsetDef) {
@@ -208,7 +239,7 @@ public class GeoCodingFactory {
                 rasterWidth, rasterHeight, rasterResolutionInKm);
     }
 
-    private static ComponentGeoCoding createAndInitialize(GeoRaster geoRaster) {
+    private static ComponentGeoCoding createAndInitializePixelCoding(GeoRaster geoRaster) {
         final boolean fractionalAccuracy = Config.instance().preferences().getBoolean(SYSPROP_SNAP_PIXEL_CODING_FRACTION_ACCURACY, false);
         final ForwardCoding forward;
         if (fractionalAccuracy) {
@@ -222,6 +253,15 @@ public class GeoCodingFactory {
         } else {
             inverse = ComponentFactory.getInverse(PixelQuadTreeInverse.KEY);
         }
+
+        final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forward, inverse, GeoChecks.ANTIMERIDIAN);
+        geoCoding.initialize();
+        return geoCoding;
+    }
+
+    private static ComponentGeoCoding createAndInitializeTiePointCoding(GeoRaster geoRaster) {
+        final ForwardCoding forward = ComponentFactory.getForward(TiePointBilinearForward.KEY);
+        final InverseCoding inverse = ComponentFactory.getInverse(TiePointInverse.KEY);
 
         final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forward, inverse, GeoChecks.ANTIMERIDIAN);
         geoCoding.initialize();
