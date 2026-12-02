@@ -92,6 +92,7 @@
                         <publicPackage>sun.misc.Cleaner</publicPackage>
 
                         <publicPackage>com.bc.ceres.core</publicPackage>
+                        <publicPackage>com.bc.ceres.core.io</publicPackage>
                         <publicPackage>com.bc.ceres.core.runtime</publicPackage>
                          <!--todo - fix this export7-->
                         <publicPackage>com.bc.ceres.core.runtime.internal</publicPackage>
