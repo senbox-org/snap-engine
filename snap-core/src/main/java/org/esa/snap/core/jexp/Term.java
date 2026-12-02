@@ -63,6 +63,10 @@ public abstract class Term {
      * The ID for the <code>string</code> type.
      */
     public final static int TYPE_S = 4;
+    /**
+     * The ID for the <code>band_vector</code> type.
+     */
+    public final static int TYPE_V = 5;
 
     /**
      * The empty term array.
