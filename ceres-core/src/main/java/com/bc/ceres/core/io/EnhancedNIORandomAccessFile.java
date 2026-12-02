@@ -628,6 +628,40 @@ public final class EnhancedNIORandomAccessFile implements DataInput, DataOutput,
         state.cachedRanges.clear();
     }
 
+    /**
+     * Sets the newLength of this eraf.
+     *
+     * <p> If the present newLength of the eraf as returned by the
+     * {@code newLength} method is greater than the {@code newLength}
+     * argument then the eraf will be truncated.  In this case, if the eraf
+     * offset as returned by the {@code getFilePointer} method is greater
+     * than {@code newLength} then after this method returns the offset
+     * will be equal to {@code newLength}.
+     *
+     * <p> If the present newLength of the eraf as returned by the
+     * {@code newLength} method is smaller than the {@code newLength}
+     * argument then the eraf will be extended.  In this case, the contents of
+     * the extended portion of the file are not defined.
+     *
+     * @param      newLength    The desired length of the eraf
+     * @throws     IOException  If an I/O error occurs
+     * @since      1.2
+     */
+    public synchronized void setLength(long newLength) throws IOException {
+        checkClosed();
+        if (newLength < 0) {
+            throw new IndexOutOfBoundsException("Negative length not allowed. The limit pointer 'newLength' must be positive.");
+        }
+        //If Read-only, reject setting the newLength by throwing NonWritableChannelException
+        if (state.readonly) {
+            throw new NonWritableChannelException();
+        }
+        flush();
+        state.fileChannel.truncate(newLength);
+        filePosition = newLength;
+        state.cachedRanges.clear();
+    }
+
     //
     // Read primitives.
     //
