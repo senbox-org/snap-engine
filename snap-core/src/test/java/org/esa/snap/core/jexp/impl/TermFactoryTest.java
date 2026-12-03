@@ -1,6 +1,5 @@
 package org.esa.snap.core.jexp.impl;
 
-import org.esa.snap.core.jexp.Symbol;
 import org.esa.snap.core.jexp.Term;
 import org.junit.Test;
 
@@ -133,5 +132,87 @@ public class TermFactoryTest {
         final Term mul = TermFactory.mul(term_1, term_2);
         assertEquals("Mul(12,8)", mul.toString());
         assertEquals(96, mul.evalI(null));
+    }
+
+    @Test
+    public void testDiv() {
+        Term.ConstD term_1 = new Term.ConstD(3.09);
+        Term.ConstD term_2 = new Term.ConstD(-0.7726);
+
+        final Term mul = TermFactory.mul(term_1, term_2);
+        assertEquals("Mul(3.09,-0.7726)", mul.toString());
+        assertEquals(-2.387334, mul.evalD(null), 1e-8);
+    }
+
+    @Test
+    public void testMod() {
+        Term.ConstI term_1 = new Term.ConstI(14);
+        Term.ConstI term_2 = new Term.ConstI(3);
+
+        final Term mod = TermFactory.mod(term_1, term_2);
+        assertEquals("Mod(14,3)", mod.toString());
+        assertEquals(2, mod.evalI(null));
+    }
+
+    @Test
+    public void testAbs() {
+        Term.ConstD term_1 = new Term.ConstD(3.09);
+
+        final Term abs = TermFactory.abs(term_1);
+        assertEquals("abs(3.09)", abs.toString());
+        assertEquals(3.09, abs.evalD(null), 1e-8);
+    }
+
+    @Test
+    public void testSin() {
+        Term.ConstD term_1 = new Term.ConstD(3.08);
+
+        final Term sin = TermFactory.sin(term_1);
+        assertEquals("sin(3.08)", sin.toString());
+        assertEquals(0.06155371742991315, sin.evalD(null), 1e-8);
+    }
+
+    @Test
+    public void testCos() {
+        Term.ConstD term_1 = new Term.ConstD(3.07);
+
+        final Term cos = TermFactory.cos(term_1);
+        assertEquals("cos(3.07)", cos.toString());
+        assertEquals(-0.9974383404070185, cos.evalD(null), 1e-8);
+    }
+
+    @Test
+    public void testTan() {
+        Term.ConstD term_1 = new Term.ConstD(3.06);
+
+        final Term tan = TermFactory.tan(term_1);
+        assertEquals("tan(3.06)", tan.toString());
+        assertEquals(-0.0817742009756177, tan.evalD(null), 1e-8);
+    }
+
+    @Test
+    public void testPow() {
+        Term.ConstD term_1 = new Term.ConstD(3.1);
+        Term.ConstD term_2 = new Term.ConstD(-0.7725);
+
+        final Term pow = TermFactory.pow(term_1, term_2);
+        assertEquals("pow(3.1,-0.7725)", pow.toString());
+        assertEquals(0.4172756972632606, pow.evalD(null), 1e-8);
+    }
+
+    // @todo 2 tb/** test for cond
+
+    @Test
+    public void testInferType() {
+        assertEquals(Term.TYPE_S, TermFactory.inferType(Term.TYPE_S, Term.TYPE_S));
+
+        assertEquals(Term.TYPE_D, TermFactory.inferType(Term.TYPE_D, Term.TYPE_S));
+        assertEquals(Term.TYPE_D, TermFactory.inferType(Term.TYPE_S, Term.TYPE_D));
+
+        assertEquals(Term.TYPE_I, TermFactory.inferType(Term.TYPE_I, Term.TYPE_S));
+        assertEquals(Term.TYPE_I, TermFactory.inferType(Term.TYPE_S, Term.TYPE_I));
+
+        assertEquals(Term.TYPE_B, TermFactory.inferType(Term.TYPE_B, Term.TYPE_S));
+        assertEquals(Term.TYPE_B, TermFactory.inferType(Term.TYPE_S, Term.TYPE_B));
     }
 }

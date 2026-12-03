@@ -238,7 +238,8 @@ public class TermFactory {
         return new Term.Cond(type, t1, t2, t3);
     }
 
-    private static int inferType(int type1, int type2) {
+    // package access for testing only tb 2026-12-03
+    static int inferType(int type1, int type2) {
         int type;
         if (type1 == type2) {
             type = type1;
