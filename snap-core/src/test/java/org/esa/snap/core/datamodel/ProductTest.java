@@ -958,28 +958,34 @@ public class ProductTest {
         pos2.lat = -22.52;
         assertFalse(Product.equalsLatLon(pos1, pos2, 0.0001f));
     }
-/*
-    @Test
-    @STTM("SNAP-3849")
-    public void testAddPixelLocation() {
-        final StringBuilder stringBuilder = new StringBuilder();
 
-        Product.addPixelLocation(48, 2065, stringBuilder);
-
-        assertEquals("Image-X:\t48\tpixel\nImage-Y:\t2065\tpixel\n",  stringBuilder.toString());
-    }
 
     @Test
     @STTM("SNAP-3849")
-    public void testAddPixelLocation_withRasterName() {
-        final StringBuilder stringBuilder = new StringBuilder();
-
-        Product.addPixelLocation(48, 2065, "rastaman", stringBuilder);
-
-        assertEquals("Image-X:\t48\tpixel\nImage-Y:\t2065\tpixel\n",  stringBuilder.toString());
+    public void testCreatePixelInfoStringDoesNotMaterializeTiePointGridRasterData() {
+        assertPixelInfoUsesScalarTiePointAccess(false);
+        assertPixelInfoUsesScalarTiePointAccess(true);
     }
 
- */
+    private static void assertPixelInfoUsesScalarTiePointAccess(boolean useReferenceRaster) {
+        final Product product = new Product("product", "test", 20, 20);
+        final TiePointGrid grid = new TiePointGrid("tie-point-grid", 2, 2, 0.5, 0.5, 19, 19, new float[]{0.0f, 10.0f, 100.0f, 110.0f}) {
+            @Override
+            public ProductData getRasterData() {
+                throw new AssertionError("Pixel info must not materialize a full-scene tie-point raster");
+            }
+        };
+        product.addTiePointGrid(grid);
+
+        final int pixelX = 10;
+        final int pixelY = 10;
+        final String pixelInfo = useReferenceRaster
+                ? product.createPixelInfoString(pixelX, pixelY, grid)
+                : product.createPixelInfoString(pixelX, pixelY);
+
+        assertTrue(pixelInfo.contains("tie-point-grid:\t" + grid.getPixelFloat(pixelX, pixelY)));
+    }
+
 
     private static class MyProductNodeListener implements ProductNodeListener {
         String pname;

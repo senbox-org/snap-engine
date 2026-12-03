@@ -2018,17 +2018,7 @@ public class Product extends ProductNode implements Closeable {
             sb.append("\n");
             for (int i = 0; i < getNumTiePointGrids(); i++) {
                 final TiePointGrid grid = getTiePointGridAt(i);
-                if (grid.hasRasterData()) {
-                    sb.append(grid.getName());
-                    sb.append(":\t");
-                    sb.append(grid.getPixelString(pixelX, pixelY));
-                    if (grid.getUnit() != null) {
-                        sb.append("\t");
-                        sb.append(grid.getUnit());
-                    }
-
-                    sb.append("\n");
-                }
+                appendTiePointGridPixelInfo(sb, grid, pixelX, pixelY);
             }
 
             for (int i = 0; i < getNumBands(); i++) {
@@ -2194,20 +2184,8 @@ public class Product extends ProductNode implements Closeable {
             sb.append("\n");
             for (int i = 0; i < getNumTiePointGrids(); i++) {
                 final TiePointGrid grid = getTiePointGridAt(i);
-                if (grid.hasRasterData()) {
-                    sb.append(grid.getName());
-                    sb.append(":\t");
-
-                    PixelPos pixelForGrid = getPixelForBand(pixelPosRef, raster, grid);
-                    sb.append(grid.getPixelString(MathUtils.floorInt(pixelForGrid.getX()), MathUtils.floorInt(pixelForGrid.getY())));
-
-                    if (grid.getUnit() != null) {
-                        sb.append("\t");
-                        sb.append(grid.getUnit());
-                    }
-
-                    sb.append("\n");
-                }
+                PixelPos pixelForGrid = getPixelForBand(pixelPosRef, raster, grid);
+                appendTiePointGridPixelInfo(sb, grid, MathUtils.floorInt(pixelForGrid.getX()), MathUtils.floorInt(pixelForGrid.getY()));
             } // end loop on Tie Point grids
 
             for (int i = 0; i < getNumBands(); i++) {
@@ -2248,6 +2226,29 @@ public class Product extends ProductNode implements Closeable {
         } // end check pixelX and pixelY inside bounds
 
         return sb.toString();
+    }
+
+    private static void appendTiePointGridPixelInfo(StringBuilder sb, TiePointGrid grid, int pixelX, int pixelY) {
+        if (grid.getGridData() == null) {
+            return;
+        }
+
+        sb.append(grid.getName()).append(":\t");
+        sb.append(getTiePointGridPixelString(grid, pixelX, pixelY));
+        if (grid.getUnit() != null) {
+            sb.append("\t").append(grid.getUnit());
+        }
+        sb.append("\n");
+    }
+
+    private static String getTiePointGridPixelString(TiePointGrid grid, int pixelX, int pixelY) {
+        if (!grid.isPixelWithinImageBounds(pixelX, pixelY)) {
+            return RasterDataNode.INVALID_POS_TEXT;
+        }
+        if (!grid.isPixelValid(pixelX, pixelY)) {
+            return RasterDataNode.NO_DATA_TEXT;
+        }
+        return Float.toString(grid.getPixelFloat(pixelX, pixelY));
     }
 
     /**
