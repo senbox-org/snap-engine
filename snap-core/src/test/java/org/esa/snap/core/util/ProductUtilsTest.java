@@ -879,6 +879,15 @@ public class ProductUtilsTest {
         assertEquals(8.f, target.getSolarFlux(), 1e-8);
     }
 
+    @Test
+    public void testGetOriginalFromDerivedProductType() {
+        String derivedProductType = "Derived from (blabla)";
+        assertEquals("blabla", ProductUtils.getOriginalFromDerivedProductType(derivedProductType));
+
+        derivedProductType = "sameAsOriginal";
+        assertEquals("sameAsOriginal", ProductUtils.getOriginalFromDerivedProductType(derivedProductType));
+    }
+
     private Band createTestBand(int dataType, Object data) {
         if (data.getClass().isArray()) {
             int length = Array.getLength(data);
