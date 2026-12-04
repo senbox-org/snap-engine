@@ -157,32 +157,23 @@ public class GeoCodingFactoryTest {
         when(product.getSceneRasterHeight()).thenReturn(65);
 
         final TiePointGrid longitudeTiePoints = mock(TiePointGrid.class);
-        final MultiLevelImage geoPhysLonImage = mock(MultiLevelImage.class);
-        final RenderedImage lonRenderedImage = mock(RenderedImage.class);
-        final Raster lonRaster = mock(Raster.class);
 
-        when(longitudeTiePoints.getRasterWidth()).thenReturn(5);
-        when(longitudeTiePoints.getRasterHeight()).thenReturn(5);
+        when(longitudeTiePoints.getRasterWidth()).thenReturn(65);
+        when(longitudeTiePoints.getRasterHeight()).thenReturn(65);
+        when(longitudeTiePoints.getGridWidth()).thenReturn(5);
+        when(longitudeTiePoints.getGridHeight()).thenReturn(5);
         when(longitudeTiePoints.getSubSamplingX()).thenReturn(16.0);
         when(longitudeTiePoints.getSubSamplingY()).thenReturn(16.0);
         when(longitudeTiePoints.getOffsetX()).thenReturn(0.5);
         when(longitudeTiePoints.getOffsetY()).thenReturn(0.5);
 
-        when(longitudeTiePoints.getGeophysicalImage()).thenReturn(geoPhysLonImage);
-        when(geoPhysLonImage.getImage(0)).thenReturn(lonRenderedImage);
-        when(lonRenderedImage.getData()).thenReturn(lonRaster);
-        when(lonRaster.getPixels(anyInt(),anyInt(), anyInt(), anyInt(), any(double[].class))).thenReturn(MER_RR_LON);
+        final ProductData lonProductData = ProductData.createInstance(MER_RR_LON_FLOAT);
+        when(longitudeTiePoints.getGridData()).thenReturn(lonProductData);
         when(longitudeTiePoints.getProduct()).thenReturn(product);
 
         final TiePointGrid latitudeTiePoints = mock(TiePointGrid.class);
-        final MultiLevelImage geoPhysLatImage = mock(MultiLevelImage.class);
-        final RenderedImage latRenderedImage = mock(RenderedImage.class);
-        final Raster latRaster = mock(Raster.class);
-
-        when(latitudeTiePoints.getGeophysicalImage()).thenReturn(geoPhysLatImage);
-        when(geoPhysLatImage.getImage(0)).thenReturn(latRenderedImage);
-        when(latRenderedImage.getData()).thenReturn(latRaster);
-        when(latRaster.getPixels(anyInt(),anyInt(), anyInt(), anyInt(), any(double[].class))).thenReturn(MER_RR_LAT);
+        final ProductData latProductData = ProductData.createInstance(MER_RR_LAT_FLOAT);
+        when(latitudeTiePoints.getGridData()).thenReturn(latProductData);
 
         final ComponentGeoCoding geoCoding =  GeoCodingFactory.createTiePointGeoCoding(latitudeTiePoints, longitudeTiePoints);
         assertNotNull(geoCoding);
@@ -197,14 +188,8 @@ public class GeoCodingFactoryTest {
         assertEquals(12.491714180753334, pixelPos.x, 1e-8);
         assertEquals(18.49682387630975, pixelPos.y, 1e-8);
 
-        verify(latitudeTiePoints, times(1)).loadRasterData();
-        verify(longitudeTiePoints, times(1)).loadRasterData();
-        verify(latitudeTiePoints, times(1)).getGeophysicalImage();
-        verify(longitudeTiePoints, times(1)).getGeophysicalImage();
-        verify(geoPhysLatImage, times(1)).getImage(0);
-        verify(geoPhysLonImage, times(1)).getImage(0);
-        verify(latRenderedImage, times(1)).getData();
-        verify(lonRenderedImage, times(1)).getData();
+        verify(latitudeTiePoints, times(1)).getGridData();
+        verify(longitudeTiePoints, times(1)).getGridData();
     }
 
 
