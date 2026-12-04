@@ -16,7 +16,6 @@
 package org.esa.snap.dem.gpf;
 
 import com.bc.ceres.core.ProgressMonitor;
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.core.datamodel.*;
 import org.esa.snap.core.dataop.dem.ElevationModel;
 import org.esa.snap.core.dataop.resamp.Resampling;
@@ -394,10 +393,10 @@ public final class ComputeSlopeAspectOp extends Operator {
 
     private Rectangle getSourceRectangle(final int x0, final int y0, final int w, final int h) {
 
-        final int sx0 = FastMath.max(x0 - 1, 0);
-        final int sy0 = FastMath.max(y0 - 1, 0);
-        final int sxMax = FastMath.min(x0 + w, sourceImageWidth - 1);
-        final int syMax = FastMath.min(y0 + h, sourceImageHeight - 1);
+        final int sx0 = Math.max(x0 - 1, 0);
+        final int sy0 = Math.max(y0 - 1, 0);
+        final int sxMax = Math.min(x0 + w, sourceImageWidth - 1);
+        final int syMax = Math.min(y0 + h, sourceImageHeight - 1);
         final int sw = sxMax - sx0 + 1;
         final int sh = syMax - sy0 + 1;
 

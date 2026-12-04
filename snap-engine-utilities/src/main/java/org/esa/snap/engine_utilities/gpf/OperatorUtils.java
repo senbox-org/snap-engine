@@ -15,7 +15,6 @@
  */
 package org.esa.snap.engine_utilities.gpf;
 
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.GcpDescriptor;
 import org.esa.snap.core.datamodel.GeoCoding;
@@ -714,7 +713,7 @@ public final class OperatorUtils {
             minAbsLat = 0.0;
         }
         double delLat = minSpacing / Constants.MeanEarthRadius * Constants.RTOD;
-        double delLon = minSpacing / (Constants.MeanEarthRadius * FastMath.cos(minAbsLat)) * Constants.RTOD;
+        double delLon = minSpacing / (Constants.MeanEarthRadius * Math.cos(minAbsLat)) * Constants.RTOD;
         delLat = Math.min(delLat, delLon);
         delLon = delLat;
 

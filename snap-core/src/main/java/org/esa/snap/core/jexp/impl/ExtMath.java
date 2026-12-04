@@ -15,7 +15,6 @@
  */
 package org.esa.snap.core.jexp.impl;
 
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.core.jexp.EvalEnv;
 import org.esa.snap.core.jexp.Term;
 
@@ -141,7 +140,7 @@ public class ExtMath {
         double sum = 0.0;
         final int n = args.length;
         for (Term arg : args) {
-            sum += FastMath.pow(arg.evalD(env), 4);
+            sum += Math.pow(arg.evalD(env), 4);
         }
         return sum / (double) n;
     }

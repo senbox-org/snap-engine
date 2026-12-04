@@ -16,7 +16,6 @@
 package org.esa.snap.engine_utilities.util;
 
 import Jama.Matrix;
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.engine_utilities.datamodel.PosVector;
 import org.esa.snap.engine_utilities.eo.Constants;
 
@@ -336,7 +335,7 @@ public final class Maths {
      */
     private static double sinc(final double x) {
 
-        return (Double.compare(x, 0.0) == 0) ? 1.0 : FastMath.sin(x * Math.PI) / (x * Math.PI);
+        return (Double.compare(x, 0.0) == 0) ? 1.0 : Math.sin(x * Math.PI) / (x * Math.PI);
     }
 
     /**
@@ -349,7 +348,7 @@ public final class Maths {
     public static double hanning(final double x, final int windowLength) {
 
         return (x >= -0.5 * windowLength && x <= 0.5 * windowLength) ?
-            0.5 * (1.0 + FastMath.cos(Constants.TWO_PI * x / (windowLength + 1))) : 0.0;
+            0.5 * (1.0 + Math.cos(Constants.TWO_PI * x / (windowLength + 1))) : 0.0;
     }
 
     /**

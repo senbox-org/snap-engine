@@ -16,7 +16,6 @@
 package org.esa.snap.engine_utilities.eo;
 
 import Jama.Matrix;
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.gpf.OperatorException;
 import org.esa.snap.engine_utilities.datamodel.Orbits;
@@ -68,12 +67,12 @@ public final class GeoUtils {
         final double lat = latitude * Constants.DTOR;
         final double lon = longitude * Constants.DTOR;
 
-        final double sinLat = FastMath.sin(lat);
-        final double cosLat = FastMath.cos(lat);
+        final double sinLat = Math.sin(lat);
+        final double cosLat = Math.cos(lat);
         final double N = a / Math.sqrt(1 - e2 * sinLat * sinLat);
 
-        xyz[0] = (N + altitude) * cosLat * FastMath.cos(lon); // in m
-        xyz[1] = (N + altitude) * cosLat * FastMath.sin(lon); // in m
+        xyz[0] = (N + altitude) * cosLat * Math.cos(lon); // in m
+        xyz[1] = (N + altitude) * cosLat * Math.sin(lon); // in m
         xyz[2] = ((1 - e2) * N + altitude) * sinLat;   // in m
     }
 
@@ -91,12 +90,12 @@ public final class GeoUtils {
         final double lat = latitude * Constants.DTOR;
         final double lon = longitude * Constants.DTOR;
 
-        final double sinLat = FastMath.sin(lat);
+        final double sinLat = Math.sin(lat);
         final double N = (WGS84.a / Math.sqrt(1.0 - WGS84.e2 * sinLat * sinLat));
-        final double NcosLat = (N + altitude) * FastMath.cos(lat);
+        final double NcosLat = (N + altitude) * Math.cos(lat);
 
-        xyz.x = NcosLat * FastMath.cos(lon); // in m
-        xyz.y = NcosLat * FastMath.sin(lon); // in m
+        xyz.x = NcosLat * Math.cos(lon); // in m
+        xyz.y = NcosLat * Math.sin(lon); // in m
         xyz.z = (N + altitude - WGS84.e2 * N) * sinLat;
         //xyz.z = (WGS84.e2inv * N  + altitude) * sinLat;    // in m
     }
@@ -106,17 +105,17 @@ public final class GeoUtils {
 
         public Geo2xyzWGS84(final double latitude) {
             lat = latitude * Constants.DTOR;
-            sinLat = FastMath.sin(lat);
+            sinLat = Math.sin(lat);
             N = (WGS84.a / Math.sqrt(1.0 - WGS84.e2 * sinLat * sinLat));
         }
 
         public PosVector getXYZ(final double longitude, final double altitude) {
             final double lon = longitude * Constants.DTOR;
-            final double NcosLat = (N + altitude) * FastMath.cos(lat);
+            final double NcosLat = (N + altitude) * Math.cos(lat);
 
             final PosVector xyz = new PosVector();
-            xyz.x = NcosLat * FastMath.cos(lon); // in m
-            xyz.y = NcosLat * FastMath.sin(lon); // in m
+            xyz.x = NcosLat * Math.cos(lon); // in m
+            xyz.y = NcosLat * Math.sin(lon); // in m
             xyz.z = (N + altitude - WGS84.e2 * N) * sinLat;
             return xyz;
         }
@@ -163,9 +162,9 @@ public final class GeoUtils {
         final double y = xyz[1];
         final double z = xyz[2];
         final double s = Math.sqrt(x * x + y * y);
-        final double theta = FastMath.atan(z * a / (s * b));
+        final double theta = Math.atan(z * a / (s * b));
 
-        geoPos.lon = (float) (FastMath.atan(y / x) * Constants.RTOD);
+        geoPos.lon = (float) (Math.atan(y / x) * Constants.RTOD);
 
         if (geoPos.lon < 0.0 && y >= 0.0) {
             geoPos.lon += 180.0;
@@ -173,8 +172,8 @@ public final class GeoUtils {
             geoPos.lon -= 180.0;
         }
 
-        geoPos.lat = (float) (FastMath.atan((z + ep2 * b * FastMath.pow(FastMath.sin(theta), 3)) /
-                (s - e2 * a * FastMath.pow(FastMath.cos(theta), 3))) * Constants.RTOD);
+        geoPos.lat = (float) (Math.atan((z + ep2 * b * Math.pow(Math.sin(theta), 3)) /
+                (s - e2 * a * Math.pow(Math.cos(theta), 3))) * Constants.RTOD);
     }
 
     /**
@@ -189,9 +188,9 @@ public final class GeoUtils {
         final double y = xyz[1];
         final double z = xyz[2];
         final double s = Math.sqrt(x * x + y * y);
-        final double theta = FastMath.atan(z * WGS84.a / (s * WGS84.b));
+        final double theta = Math.atan(z * WGS84.a / (s * WGS84.b));
 
-        geoPos.lon = (float) (FastMath.atan(y / x) * Constants.RTOD);
+        geoPos.lon = (float) (Math.atan(y / x) * Constants.RTOD);
 
         if (geoPos.lon < 0.0 && y >= 0.0) {
             geoPos.lon += 180.0;
@@ -199,8 +198,8 @@ public final class GeoUtils {
             geoPos.lon -= 180.0;
         }
 
-        geoPos.lat = (float) (FastMath.atan((z + WGS84.ep2 * WGS84.b * FastMath.pow(FastMath.sin(theta), 3)) /
-                (s - WGS84.e2 * WGS84.a * FastMath.pow(FastMath.cos(theta), 3))) * Constants.RTOD);
+        geoPos.lat = (float) (Math.atan((z + WGS84.ep2 * WGS84.b * Math.pow(Math.sin(theta), 3)) /
+                (s - WGS84.e2 * WGS84.a * Math.pow(Math.cos(theta), 3))) * Constants.RTOD);
     }
 
     /**
@@ -212,7 +211,7 @@ public final class GeoUtils {
      * <li>Longitude: angle in XY-plane measured from +X-axis towards +Y-axis.</li>
      * </ul>
      * <p>
-     * Note: Apache's FastMath used in implementation.
+     * Note: Apache's Math used in implementation.
      *
      * @param latitude  The latitude of a given pixel (in degree).
      * @param longitude The longitude of the given pixel (in degree).
@@ -225,11 +224,11 @@ public final class GeoUtils {
         final double latRad = latitude * Constants.DTOR;
         final double lonRad = longitude * Constants.DTOR;
 
-        final double sinLat = FastMath.sin(latRad);
-        final double cosLat = FastMath.cos(latRad);
+        final double sinLat = Math.sin(latRad);
+        final double cosLat = Math.cos(latRad);
 
-        xyz[0] = radius * cosLat * FastMath.cos(lonRad);
-        xyz[1] = radius * cosLat * FastMath.sin(lonRad);
+        xyz[0] = radius * cosLat * Math.cos(lonRad);
+        xyz[1] = radius * cosLat * Math.sin(lonRad);
         xyz[2] = radius * sinLat;
     }
 
@@ -246,7 +245,7 @@ public final class GeoUtils {
      * coordinates. GeoPos fields are declared as floats and can introduced numerical errors, especially in radius/height.
      *
      * <p>
-     * Note: Apache's FastMath used in implementation.
+     * Note: Apache's Math used in implementation.
      *
      *
      * @param xyz          Array of x, y, and z coordinates.
@@ -257,7 +256,7 @@ public final class GeoUtils {
 
         phiLamHeight[2] = Math.sqrt(xyz[0] * xyz[0] + xyz[1] * xyz[1] + xyz[2] * xyz[2]);
         phiLamHeight[1] = Math.atan2(xyz[1], xyz[0]);
-        phiLamHeight[0] = FastMath.asin(xyz[2] / phiLamHeight[2]);
+        phiLamHeight[0] = Math.asin(xyz[2] / phiLamHeight[2]);
 
     }
 
@@ -289,7 +288,7 @@ public final class GeoUtils {
         J.set(0, 1, data.yVel);
         J.set(0, 2, data.zVel);
 
-        final double time2 = FastMath.pow(time * Constants.halfLightSpeed, 2.0);
+        final double time2 = Math.pow(time * Constants.halfLightSpeed, 2.0);
         for (int i = 0; i < maxIter; i++) {
 
             final double x = X.get(0, 0);
@@ -348,9 +347,9 @@ public final class GeoUtils {
 
         // equatorial radius
         final double R = 1.0 - F;
-        double TU = R * FastMath.tan(lat1);
-        final double SF = FastMath.sin(FAZ);
-        final double CF = FastMath.cos(FAZ);
+        double TU = R * Math.tan(lat1);
+        final double SF = Math.sin(FAZ);
+        final double CF = Math.cos(FAZ);
         double BAZ = 0.0;
         if (CF != 0.0)
             BAZ = Math.atan2(TU, CF) * 2.0;
@@ -368,9 +367,9 @@ public final class GeoUtils {
 
         double SY, CY, CZ, E;
         do {
-            SY = FastMath.sin(Y);
-            CY = FastMath.cos(Y);
-            CZ = FastMath.cos(BAZ + Y);
+            SY = Math.sin(Y);
+            CY = Math.cos(Y);
+            CZ = Math.cos(BAZ + Y);
             E = CZ * CZ * 2.0 - 1.0;
             C = Y;
             X = E * CY;
@@ -440,8 +439,8 @@ public final class GeoUtils {
         final double F = 0.0; //defF;
 
         final double R = 1 - F;
-        double TU1 = R * FastMath.tan(lat1);
-        double TU2 = R * FastMath.tan(lat2);
+        double TU1 = R * Math.tan(lat1);
+        double TU2 = R * Math.tan(lat2);
         final double CU1 = 1.0 / Math.sqrt(TU1 * TU1 + 1.0);
         final double SU1 = CU1 * TU1;
         final double CU2 = 1.0 / Math.sqrt(TU2 * TU2 + 1.0);
@@ -452,8 +451,8 @@ public final class GeoUtils {
 
         double SX, CX, SY, CY, Y, SA, C2A, CZ, E, C, D;
         do {
-            SX = FastMath.sin(X);
-            CX = FastMath.cos(X);
+            SX = Math.sin(X);
+            CX = Math.cos(X);
             TU1 = CU2 * SX;
             TU2 = BAZ - SU1 * CU2 * CX;
             SY = Math.sqrt(TU1 * TU1 + TU2 * TU2);
