@@ -1,6 +1,5 @@
 package org.esa.snap.core.jexp.impl;
 
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.core.jexp.EvalEnv;
 import org.esa.snap.core.jexp.EvalException;
 import org.esa.snap.core.jexp.Function;
@@ -45,42 +44,42 @@ public class Functions {
     public static final Function SIN = new AbstractFunction.D("sin", 1) {
 
         public double evalD(final EvalEnv env, final Term[] args) {
-            return FastMath.sin(args[0].evalD(env));
+            return Math.sin(args[0].evalD(env));
         }
     };
 
     public static final Function COS = new AbstractFunction.D("cos", 1) {
 
         public double evalD(final EvalEnv env, final Term[] args) {
-            return FastMath.cos(args[0].evalD(env));
+            return Math.cos(args[0].evalD(env));
         }
     };
 
     public static final Function TAN = new AbstractFunction.D("tan", 1) {
 
         public double evalD(final EvalEnv env, final Term[] args) {
-            return FastMath.tan(args[0].evalD(env));
+            return Math.tan(args[0].evalD(env));
         }
     };
 
     public static final Function ASIN = new AbstractFunction.D("asin", 1) {
 
         public double evalD(final EvalEnv env, final Term[] args) {
-            return FastMath.asin(args[0].evalD(env));
+            return Math.asin(args[0].evalD(env));
         }
     };
 
     public static final Function ACOS = new AbstractFunction.D("acos", 1) {
 
         public double evalD(final EvalEnv env, final Term[] args) {
-            return FastMath.acos(args[0].evalD(env));
+            return Math.acos(args[0].evalD(env));
         }
     };
 
     public static final Function ATAN = new AbstractFunction.D("atan", 1) {
 
         public double evalD(final EvalEnv env, final Term[] args) {
-            return FastMath.atan(args[0].evalD(env));
+            return Math.atan(args[0].evalD(env));
         }
     };
 
@@ -107,14 +106,14 @@ public class Functions {
     public static final Function EXP = new AbstractFunction.D("exp", 1) {
 
         public double evalD(final EvalEnv env, final Term[] args) {
-            return FastMath.exp(args[0].evalD(env));
+            return Math.exp(args[0].evalD(env));
         }
     };
 
     public static final Function EXP10 = new AbstractFunction.D("exp10", 1) {
 
         public double evalD(EvalEnv env, Term[] args) throws EvalException {
-            return FastMath.pow(10.0, args[0].evalD(env));
+            return Math.pow(10.0, args[0].evalD(env));
         }
     };
 
@@ -136,7 +135,7 @@ public class Functions {
     public static final Function POW = new AbstractFunction.D("pow", 2) {
 
         public double evalD(final EvalEnv env, final Term[] args) {
-            return FastMath.pow(args[0].evalD(env), args[1].evalD(env));
+            return Math.pow(args[0].evalD(env), args[1].evalD(env));
         }
     };
 

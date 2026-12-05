@@ -18,7 +18,7 @@ package org.esa.snap.engine_utilities.util;
 import org.esa.snap.engine_utilities.util.Maths;
 import org.junit.Test;
 
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertEquals;
 
 /**
  * MathUtils Tester.
@@ -26,6 +26,9 @@ import static org.junit.Assert.assertTrue;
  * @author lveci
  */
 public class TestMathUtils {
+
+    // Math.sin/cos may differ by 1 ulp between platforms and JIT tiers, so compare with a tolerance
+    private static final double EPS = 1e-12;
 
     @Test
     public void testHanning() {
@@ -35,11 +38,11 @@ public class TestMathUtils {
         double w2 = Maths.hanning(0.0, windowLength);
         double w3 = Maths.hanning(1.0, windowLength);
         double w4 = Maths.hanning(2.0, windowLength);
-        assertTrue(Double.compare(w0, 0.2500000000000001) == 0);
-        assertTrue(Double.compare(w1, 0.75) == 0);
-        assertTrue(Double.compare(w2, 1.0) == 0);
-        assertTrue(Double.compare(w3, 0.75) == 0);
-        assertTrue(Double.compare(w4, 0.2500000000000001) == 0);
+        assertEquals(0.2500000000000001, w0, EPS);
+        assertEquals(0.75, w1, EPS);
+        assertEquals(1.0, w2, EPS);
+        assertEquals(0.75, w3, EPS);
+        assertEquals(0.2500000000000001, w4, EPS);
     }
 
     @Test
@@ -54,6 +57,6 @@ public class TestMathUtils {
         double y = Maths.interpolationSinc(y0, y1, y2, y3, y4, mu);
 
         double yExpected = -0.06751353045007909;
-        assertTrue(Double.compare(y, yExpected) == 0);
+        assertEquals(yExpected, y, EPS);
     }
 }

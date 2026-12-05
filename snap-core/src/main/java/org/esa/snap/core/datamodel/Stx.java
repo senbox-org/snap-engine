@@ -17,7 +17,6 @@
 package org.esa.snap.core.datamodel;
 
 import com.bc.ceres.core.Assert;
-import org.apache.commons.math3.util.FastMath;
 
 import javax.media.jai.Histogram;
 
@@ -312,7 +311,7 @@ public class Stx {
         @Override
         public double scaleInverse(double value) {
             // ca. 4x faster than Math.pow(10, value) and 2x faster than Math.exp(LN10 * value)
-            return FastMath.exp(LN10 * value);
+            return Math.exp(LN10 * value);
         }
     }
 }

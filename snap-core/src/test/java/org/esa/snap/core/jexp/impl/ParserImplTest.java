@@ -16,6 +16,7 @@
 
 package org.esa.snap.core.jexp.impl;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.jexp.EvalEnv;
 import org.esa.snap.core.jexp.EvalException;
 import org.esa.snap.core.jexp.ParseException;
@@ -73,23 +74,33 @@ public class ParserImplTest {
     }
 
     @Test
+    @STTM("SNAP-389")
     public void testIntegerMinValueConst() throws ParseException {
         final int minValue = Integer.MIN_VALUE;
         final String minValueString = Integer.toString(minValue);
-        try {
-            parser.parse(minValueString);
-            fail("ParseException expected");
-        } catch (ParseException e) {
-            assertEquals("Integer constant '2147483648' is out of range.", e.getMessage());
-        }
 
-        /*
-        assertEquals(true, term.evalB(env));
+        Term term = parser.parse(minValueString);
+        assertTrue(term.evalB(env));
+
         assertEquals(minValue, term.evalI(env));
         assertEquals(minValue, term.evalD(env), 0.0);
         assertEquals(minValueString, term.evalS(env));
         assertEquals(minValueString, term.toString());
-        */
+    }
+
+    @Test
+    public void testSignedIntegerLiterals() throws ParseException {
+        assertEquals(Integer.MAX_VALUE, parser.parse("+2147483647").evalI(env));
+        assertEquals(Integer.MIN_VALUE, parser.parse("-2147483648").evalI(env));
+        assertEquals(Integer.MIN_VALUE, parser.parse("-0x80000000").evalI(env));
+        assertEquals(256, parser.parse("2 * +128").evalI(env));
+    }
+
+    @Test
+    public void testOutOfRangeSignedIntegerLiterals() {
+        assertOutOfRangeIntegerLiteral("+2147483648");
+        assertOutOfRangeIntegerLiteral("-2147483649");
+        assertOutOfRangeIntegerLiteral("-0x80000001");
     }
 
     @Test
@@ -129,6 +140,15 @@ public class ParserImplTest {
         assertEquals(0.4, term.evalD(env), 1e-15);
         assertEquals("0.4", term.evalS(env));
         assertEquals("0.4", term.toString());
+    }
+
+    private void assertOutOfRangeIntegerLiteral(String expression) {
+        try {
+            parser.parse(expression);
+            fail("ParseException expected");
+        } catch (ParseException expected) {
+            // Expected
+        }
     }
 
     @Test
