@@ -93,7 +93,7 @@ windows:
   allow_failure: false
   needs: []
   script:
-    - mvn clean package
+    - mvn --batch-mode --no-transfer-progress clean package
 
 macos:
   stage: test
@@ -108,7 +108,7 @@ macos:
     TESTDATA_ROOT: "/Users/csro/testData"
   needs: []
   script:
-    - mvn clean package
+    - mvn --batch-mode --no-transfer-progress clean package
 
 # Report on Github cf https://ecp-ci.gitlab.io/docs/guides/build-status-gitlab.html
 .report-status:
