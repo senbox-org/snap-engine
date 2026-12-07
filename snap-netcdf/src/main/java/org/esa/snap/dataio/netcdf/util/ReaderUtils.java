@@ -16,7 +16,6 @@
 
 package org.esa.snap.dataio.netcdf.util;
 
-import org.apache.commons.math3.util.FastMath;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.datamodel.RasterDataNode;
 import ucar.ma2.Array;
@@ -188,19 +187,19 @@ public class ReaderUtils {
         // as already stated in org.esa.snap.core.datamodel.Stx.Log10Scaling.scaleInverse
         if (storage instanceof float[] values) {
             for (int i = 0; i < values.length; i++) {
-                values[i] = (float) FastMath.exp(LN10 * values[i]);
+                values[i] = (float) Math.exp(LN10 * values[i]);
             }
             return;
         }
         if (storage instanceof double[] values) {
             for (int i = 0; i < values.length; i++) {
-                values[i] = FastMath.exp(LN10 * values[i]);
+                values[i] = Math.exp(LN10 * values[i]);
             }
             return;
         }
 
         for (int i = 0, n = (int) array.getSize(); i < n; i++) {
-            array.setDouble(i, FastMath.exp(LN10 * array.getDouble(i)));
+            array.setDouble(i, Math.exp(LN10 * array.getDouble(i)));
         }
     }
 }
