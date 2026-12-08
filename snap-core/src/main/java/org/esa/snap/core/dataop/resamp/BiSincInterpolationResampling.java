@@ -16,7 +16,6 @@
 
 package org.esa.snap.core.dataop.resamp;
 
-import org.apache.commons.math3.util.FastMath;
 
 class BiSincInterpolationResampling implements Resampling {
 
@@ -120,8 +119,8 @@ class BiSincInterpolationResampling implements Resampling {
             xx = cx - n;
             xxPI = xx * PI;
             winX[n] = xx >= nhalfSize && xx <= halfSize ?
-                    xx == 0 ? 1.0 : FastMath.sin(xxPI) / (xxPI) *
-                            (0.5 * (1.0 + FastMath.cos(kernelSizefract * xx))) : 0.0;
+                    xx == 0 ? 1.0 : Math.sin(xxPI) / (xxPI) *
+                            (0.5 * (1.0 + Math.cos(kernelSizefract * xx))) : 0.0;
             //winX[n] = sincHanning(cx - n);
             sumX += winX[n];
         }
@@ -140,8 +139,8 @@ class BiSincInterpolationResampling implements Resampling {
             xx = cy - j;
             xxPI = xx * PI;
             winY = xx >= nhalfSize && xx <= halfSize ?
-                    xx == 0 ? 1.0 : FastMath.sin(xxPI) / (xxPI) *
-                            (0.5 * (1.0 + FastMath.cos(kernelSizefract * xx))) : 0.0;
+                    xx == 0 ? 1.0 : Math.sin(xxPI) / (xxPI) *
+                            (0.5 * (1.0 + Math.cos(kernelSizefract * xx))) : 0.0;
             //winY = sincHanning(cy - j);
             sumY += winY;
             for (int i = 0; i < size; i++) {
@@ -155,8 +154,8 @@ class BiSincInterpolationResampling implements Resampling {
 
     private double sincHanning(final double x) {
         return x >= -halfKernelSize && x <= halfKernelSize ?
-                x == 0 ? 1.0 : FastMath.sin(x * PI) / (x * PI) *
-                        (0.5 * (1.0 + FastMath.cos(kernelSizefraction * x))) : 0.0;
+                x == 0 ? 1.0 : Math.sin(x * PI) / (x * PI) *
+                        (0.5 * (1.0 + Math.cos(kernelSizefraction * x))) : 0.0;
     }
 
     public int getKernelSize() {
