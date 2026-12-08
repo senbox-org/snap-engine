@@ -32,6 +32,11 @@ public class TermDecompiler implements TermVisitor<String> {
         return term.toString();
     }
 
+    // @todo 1 tb/tb write test 2026-12-08
+    public String visit(Term.ConstV term) {
+        return term.toString();
+    }
+
     @Override
     public String visit(Term.Ref term) {
         return term.getSymbol().getName();

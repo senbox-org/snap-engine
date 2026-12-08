@@ -29,6 +29,11 @@ public abstract class AbstractTermTransformer implements TermTransformer {
     }
 
     @Override
+    public Term visit(Term.ConstV term) {
+        return term;
+    }
+
+    @Override
     public Term visit(Term.Ref term) {
         return term;
     }

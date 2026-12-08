@@ -31,6 +31,8 @@ public interface TermVisitor<T> {
 
     T visit(Term.ConstS term);
 
+    T visit(Term.ConstV term);
+
     T visit(Term.Ref term);
 
     T visit(Term.Call term);

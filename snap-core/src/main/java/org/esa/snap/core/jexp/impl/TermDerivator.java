@@ -63,6 +63,11 @@ public class TermDerivator implements TermTransformer {
     }
 
     @Override
+    public Term visit(Term.ConstV term) {
+        return c(0.0);
+    }
+
+    @Override
     public Term visit(Term.Ref term) {
         if (term.getSymbol() == variable) {
             return c(1.0);

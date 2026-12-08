@@ -60,6 +60,11 @@ public class RangeUncertaintyGenerator implements UncertaintyGenerator {
             return Term.ConstD.ZERO;
         }
 
+        // @todo 1 tb/tb write test 2026-12-08
+        public Term visit(Term.ConstV term) {
+            return Term.ConstD.ZERO;
+        }
+
         @Override
         public Term visit(Term.Ref term) {
             Symbol symbol = term.getSymbol();

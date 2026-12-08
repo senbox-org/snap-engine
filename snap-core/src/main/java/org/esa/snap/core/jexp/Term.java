@@ -17,6 +17,8 @@
 package org.esa.snap.core.jexp;
 
 
+import org.esa.snap.core.util.StringUtils;
+
 /**
  * The abstract <code>Term</code> class is an in-memory representation of an
  * element within an arbitrary expression tree. The class defines a number of
@@ -109,11 +111,15 @@ public abstract class Term {
     public abstract double evalD(EvalEnv env);
 
     /**
-     * Visitor support.
+     * Evaluates this term to a <code>String[]</code> value.
      *
-     * @param visitor A visitor.
+     * @param env the application dependant environment.
+     * @return a <code>String[]</code> value
+     * @throws EvalException if the evaluation fails
      */
-    public abstract <T> T accept(TermVisitor<T> visitor);
+    public String[] evalV(EvalEnv env) {
+        return new String[]{toString()};
+    }
 
     /**
      * Evaluates this term to a <code>String</code> value.
@@ -126,6 +132,13 @@ public abstract class Term {
     public String evalS(EvalEnv env) {
         return toString();
     }
+
+    /**
+     * Visitor support.
+     *
+     * @param visitor A visitor.
+     */
+    public abstract <T> T accept(TermVisitor<T> visitor);
 
     /**
      * Returns an array of terms which are children of this term.
@@ -406,6 +419,12 @@ public abstract class Term {
         }
 
         @Override
+        public String[] evalV(EvalEnv env) {
+            // @todo 1 tb/tb test this! 2026-12-08
+            return new String[]{toS(value)};
+        }
+
+        @Override
         public String toString() {
             return toS();
         }
@@ -414,7 +433,6 @@ public abstract class Term {
         public <T> T accept(TermVisitor<T> visitor) {
             return visitor.visit(this);
         }
-
     }
 
     /////////////////////////////////////////////////////////////////////////
@@ -473,6 +491,11 @@ public abstract class Term {
         @Override
         protected String toS() {
             return toS(value);
+        }
+
+        @Override
+        public String[] evalV(EvalEnv env) {
+            return new String[]{toS(value)};
         }
 
         @Override
@@ -560,6 +583,10 @@ public abstract class Term {
         public String toString() {
             return String.valueOf(value);
         }
+        @Override
+        public String[] evalV(EvalEnv env) {
+            return new String[]{toS(value)};
+        }
 
         @Override
         public <T> T accept(TermVisitor<T> visitor) {
@@ -625,8 +652,67 @@ public abstract class Term {
         }
 
         @Override
+        public String[] evalV(EvalEnv env) {
+            return new String[]{value};
+        }
+
+        @Override
         public String toString() {
             return "\"" + value + "\"";
+        }
+
+        @Override
+        public <T> T accept(TermVisitor<T> visitor) {
+            return visitor.visit(this);
+        }
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+
+    public static class ConstV extends Const {
+        private final String[] values;
+
+        public ConstV(String[] values) {
+            this.values = values;
+        }
+
+        public String[] getValues() {
+            return values;
+        }
+
+        @Override
+        public int getRetType() {
+            return TYPE_V;
+        }
+
+        @Override
+        protected boolean toB() {
+            throw new EvalException("Cannot convert to boolean.");
+        }
+
+        @Override
+        protected int toI() {
+            throw new EvalException("Cannot convert to integer.");
+        }
+
+        @Override
+        protected double toD() {
+            throw new EvalException("Cannot convert to double.");
+        }
+
+        @Override
+        protected String toS() {
+            return toString();
+        }
+
+        @Override
+        public String[] evalV(EvalEnv env) {
+            return values;
+        }
+
+        @Override
+        public String toString() {
+            return StringUtils.join(values, ",");
         }
 
         @Override
@@ -679,6 +765,12 @@ public abstract class Term {
         @Override
         public String evalS(EvalEnv env) {
             return symbol.evalS(env);
+        }
+
+        @Override
+        public String[] evalV(EvalEnv env) {
+            // @todo 1 tb/tb test this! 2026-12-08
+            return new String[]{symbol.evalS(env)};
         }
 
         @Override

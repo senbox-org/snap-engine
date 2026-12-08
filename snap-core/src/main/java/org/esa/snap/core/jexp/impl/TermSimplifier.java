@@ -49,6 +49,11 @@ public class TermSimplifier implements TermTransformer {
         return term;
     }
 
+    // @todo 1 tb/tb write test 2026-12-08
+    public Term visit(Term.ConstV term) {
+        return term;
+    }
+
     @Override
     public Term visit(Term.Ref term) {
         return term;
