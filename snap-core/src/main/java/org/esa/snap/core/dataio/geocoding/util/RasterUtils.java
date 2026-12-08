@@ -20,6 +20,7 @@ package org.esa.snap.core.dataio.geocoding.util;
 
 import org.esa.snap.core.dataio.geocoding.Discontinuity;
 import org.esa.snap.core.dataio.geocoding.GeoRaster;
+import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.PixelPos;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.datamodel.RasterDataNode;
@@ -76,7 +77,6 @@ public class RasterUtils {
         }
 
         // left
-        int lineOffset;
         for (int y = 1; y < height; y++) {
             final double step = Math.abs(longitudes[y * width] - longitudes[(y - 1) * width]);
             if (step > STEP_THRESH) {
@@ -85,7 +85,7 @@ public class RasterUtils {
         }
 
         // bottom
-        lineOffset = (height - 1) * width;
+        int lineOffset = (height - 1) * width;
         for (int x = 1; x < width; x++) {
             final double step = Math.abs(longitudes[lineOffset + x] - longitudes[lineOffset + x - 1]);
             if (step > STEP_THRESH) {
@@ -284,5 +284,57 @@ public class RasterUtils {
             R.y = (height - R.height) / 2;
         }
         return R;
+    }
+
+    /**
+     * Checks if the geolocation data raster contains invalid pixel values. Runs along the raster borders and if an
+     * invalid pixel location is found returns true
+     *
+     * @param longitudes the longitude raster
+     * @param latitudes the latitude raster
+     * @param width      the data width in pixels
+     * @return whether the data contains invalid geo-locations at the border - or not
+     */
+    public static boolean containsInvalidGeoPos(double[] longitudes, double[] latitudes, int width) {
+        final int height = longitudes.length / width;
+        final GeoPos geoPos = new GeoPos();
+
+        // top
+        for (int x = 1; x < width; x++) {
+            geoPos.setLocation(latitudes[x], longitudes[x]);
+            if (!geoPos.isValid()) {
+                return true;
+            }
+        }
+
+        // left
+        for (int y = 1; y < height; y++) {
+            final int index = y * width;
+            geoPos.setLocation(latitudes[index], longitudes[index]);
+            if (!geoPos.isValid()) {
+                return true;
+            }
+        }
+
+        // bottom
+        int lineOffset = (height - 1) * width;
+        for (int x = 1; x < width; x++) {
+            final int index = lineOffset + x;
+            geoPos.setLocation(latitudes[index], longitudes[index]);
+            if (!geoPos.isValid()) {
+                return true;
+            }
+        }
+
+        // right
+        for (int y = 1; y < height; y++) {
+            final int index = y * width + width - 1;
+            geoPos.setLocation(latitudes[index], longitudes[index]);
+            if (!geoPos.isValid()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
