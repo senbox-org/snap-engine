@@ -3,41 +3,63 @@ package org.esa.snap.engine_utilities.dataio;
 import com.bc.ceres.core.VirtualDir;
 import com.bc.ceres.util.CleanUpState;
 import com.bc.ceres.util.CleanerRegistry;
-import org.apache.commons.lang3.ArrayUtils;
-import org.esa.snap.core.util.StringUtils;
-import org.esa.snap.engine_utilities.commons.FilePath;
-import org.esa.snap.engine_utilities.commons.FilePathInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.compressors.CompressorException;
-import org.apache.commons.compress.compressors.CompressorInputStream;
 import org.apache.commons.compress.compressors.CompressorStreamFactory;
+import org.apache.commons.lang3.ArrayUtils;
+import org.esa.snap.core.util.StringUtils;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
+import org.esa.snap.engine_utilities.commons.FilePath;
+import org.esa.snap.engine_utilities.commons.FilePathInputStream;
+import org.esa.snap.engine_utilities.util.ExtractionLimits;
+import org.esa.snap.engine_utilities.util.PathUtils;
 
 import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import java.io.OutputStream;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.*;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.StringTokenizer;
+import java.util.logging.Level;
 import java.util.regex.Pattern;
 
 /**
- * Implementation of a virtual directory representing the contents of a tar or a tar-gz file.
+ * Implementation of a virtual directory representing the contents of a tar, tar.gz, tar.bz2, tar.xz or a single
+ * gzip-compressed file.
+ * <p>
+ * The archive is extracted to a temporary folder on first access to a file. Every entry is confined to that folder
+ * (entries with {@code ..} or absolute names are rejected). Symbolic-link entries are skipped; hard-link entries are
+ * extracted as copies of their target. Extraction is all-or-nothing: on failure nothing is published, and the next
+ * access tries again. Total size and entry count are limited by {@link ExtractionLimits}.
+ * <p>
+ * Instances are thread-safe.
  */
 public class VirtualDirTgz extends VirtualDirEx {
 
     private static final int TRANSFER_BUFFER_SIZE = 1024 * 1024;
+    private static final int TAR_HEADER_SIZE = 512;
 
     private final Path archiveFile;
     private final VirtualDirTgzState state;
+
+    /** entry name (without trailing '/') -> is directory; null until listed */
+    private Map<String, Boolean> entryIndex;
 
     public VirtualDirTgz(File tgz) {
         if (tgz == null) {
@@ -58,14 +80,22 @@ public class VirtualDirTgz extends VirtualDirEx {
     }
 
     public static boolean isTgz(String filename) {
-        final String lowerCaseFilename = filename.toLowerCase();
+        final String lowerCaseFilename = filename.toLowerCase(Locale.ROOT);
         return lowerCaseFilename.endsWith(".tgz") || lowerCaseFilename.endsWith(".tar.gz");
     }
 
     public static boolean isTbz(String filename) {
-        final String lcName = filename.toLowerCase();
+        final String lcName = filename.toLowerCase(Locale.ROOT);
         return lcName.endsWith(".tar.bz") || lcName.endsWith(".tbz") ||
                 lcName.endsWith(".tar.bz2") || lcName.endsWith(".tbz2");
+    }
+
+    /**
+     * @return true for tar.xz / txz names
+     */
+    public static boolean isTxz(String filename) {
+        final String lcName = filename.toLowerCase(Locale.ROOT);
+        return lcName.endsWith(".tar.xz") || lcName.endsWith(".txz");
     }
 
     @Override
@@ -107,13 +137,26 @@ public class VirtualDirTgz extends VirtualDirEx {
     @Override
     public File getFile(String childRelativePath) throws IOException {
         ensureUnpacked(null);
-        File file = new File(state.extractDir, childRelativePath);
+        final File extractDir;
+        final Map<String, File> locationMap;
+        synchronized (state) {
+            extractDir = state.extractDir;
+            locationMap = state.locationMap;
+        }
+        if (extractDir == null) {
+            throw new IOException("Virtual directory " + archiveFile + " has been closed");
+        }
+        final String key = normalizeEntryName(childRelativePath);
+        final File fromMapping = locationMap.get(key);
+        if (fromMapping != null) {
+            return fromMapping;
+        }
+        if (key.isEmpty()) {
+            return extractDir;
+        }
+        final File file = PathUtils.resolveWithin(extractDir.toPath(), key).toFile();
         if (!(file.isFile() || file.isDirectory())) {
-            final File fileFromMapping = state.locationMap.get(childRelativePath);
-            if (fileFromMapping == null) {
-                throw new FileNotFoundException("The path '" + childRelativePath + "' does not exist in the folder '" + state.extractDir.getAbsolutePath() + "'.");
-            }
-            return fileFromMapping;
+            throw new FileNotFoundException("The path '" + childRelativePath + "' does not exist in the folder '" + extractDir.getAbsolutePath() + "'.");
         }
         return file;
     }
@@ -126,21 +169,42 @@ public class VirtualDirTgz extends VirtualDirEx {
 
     @Override
     public String[] listAllFiles() throws IOException {
-        try (TarArchiveInputStream tarStream = buildTarInputStream()) {
-
-            TarArchiveEntry entry;
-            List<String> entryNames = new ArrayList<>();
-            while ((entry = tarStream.getNextTarEntry()) != null) {
-                if (!entry.isDirectory()) {
-                    entryNames.add(entry.getName());
-                }
+        final List<String> names = new ArrayList<>();
+        for (Map.Entry<String, Boolean> e : getEntryIndex().entrySet()) {
+            if (!e.getValue()) {
+                names.add(e.getKey());
             }
-            return entryNames.toArray(new String[0]);
         }
+        return names.toArray(new String[0]);
     }
 
+    /**
+     * @return true if the archive holds a file or directory of that name (the archive itself for "" or null)
+     */
     public boolean exists(String s) {
-        return Files.exists(archiveFile);
+        if (!Files.exists(archiveFile)) {
+            return false;
+        }
+        final String key = normalizeEntryName(s);
+        if (key.isEmpty()) {
+            return true;
+        }
+        try {
+            final Map<String, Boolean> index = getEntryIndex();
+            if (index.containsKey(key)) {
+                return true;
+            }
+            final String dirPrefix = key + '/';
+            for (String name : index.keySet()) {
+                if (name.startsWith(dirPrefix)) {
+                    return true; // implicit directory
+                }
+            }
+            return false;
+        } catch (IOException e) {
+            SystemUtils.LOG.log(Level.WARNING, "Unable to read " + archiveFile, e);
+            return false;
+        }
     }
 
     @Override
@@ -151,7 +215,7 @@ public class VirtualDirTgz extends VirtualDirEx {
     @Override
     public boolean isCompressed() {
         final String fileName = archiveFile.getFileName().toString();
-        return isTgz(fileName) || isTbz(fileName);
+        return isTgz(fileName) || isTbz(fileName) || isTxz(fileName) || isGz(fileName);
     }
 
     @Override
@@ -159,107 +223,235 @@ public class VirtualDirTgz extends VirtualDirEx {
         return true;
     }
 
-
     @Override
     public File getTempDir() {
-        return state.extractDir;
+        synchronized (state) {
+            return state.extractDir;
+        }
     }
 
     @Override
     public Path makeLocalTempFolder() throws IOException {
-        if (state.extractDir == null) {
-            state.extractDir = VirtualDir.createUniqueTempDir();
+        synchronized (state) {
+            if (state.extractDir == null) {
+                state.extractDir = VirtualDir.createUniqueTempDir();
+                state.ownsExtractDir = true;
+            }
+            return state.extractDir.toPath();
         }
-        return state.extractDir.toPath();
     }
 
+    /**
+     * Extracts the archive, once.
+     *
+     * @param unpackFolder folder to extract into, or null for a new temporary folder. A folder passed in is
+     *                     <b>not</b> deleted when this instance is closed; a temporary folder is.
+     */
     public void ensureUnpacked(File unpackFolder) throws IOException {
-        if (state.extractDir == null) {
-            state.extractDir = (unpackFolder == null) ? VirtualDir.createUniqueTempDir() : unpackFolder;
+        synchronized (state) {
+            if (state.unpacked) {
+                return;
+            }
+            final boolean useExisting = state.extractDir != null;
+            final File target;
+            final boolean owns;
+            if (useExisting) {
+                target = state.extractDir;
+                owns = state.ownsExtractDir;
+            } else if (unpackFolder != null) {
+                Files.createDirectories(unpackFolder.toPath());
+                target = unpackFolder;
+                owns = false;
+            } else {
+                target = VirtualDir.createUniqueTempDir();
+                owns = true;
+            }
+            final Map<String, File> locationMap = new HashMap<>();
+            try {
+                extractTo(target, locationMap);
+            } catch (IOException | RuntimeException e) {
+                if (owns && !useExisting) {
+                    FileUtils.deleteTree(target);
+                }
+                throw e;
+            }
+            state.extractDir = target;
+            state.ownsExtractDir = owns;
+            state.locationMap = locationMap;
+            state.unpacked = true;
+        }
+    }
 
-            state.locationMap = new HashMap<>();
-            try (TarArchiveInputStream tarStream = buildTarInputStream()) {
-                byte[] data = new byte[TRANSFER_BUFFER_SIZE];
-                TarArchiveEntry entry;
-                String longLink = null;
-                while ((entry = tarStream.getNextTarEntry()) != null) {
-                    String entryName = entry.getName();
-                    boolean entryIsLink = entry.isLink() || entry.isSymbolicLink();
-                    if (longLink != null && longLink.startsWith(entryName)) {
-                        entryName = longLink;
-                        longLink = null;
-                    }
-                    if (entry.isDirectory()) {
-                        File directory = new File(state.extractDir, entryName);
-                        ensureDirectory(directory, state.extractDir);
-
+    private void extractTo(final File extractDir, final Map<String, File> locationMap) throws IOException {
+        final ExtractionLimits limits = ExtractionLimits.fromSystemProperties();
+        final Path base = extractDir.toPath();
+        final byte[] data = new byte[TRANSFER_BUFFER_SIZE];
+        try (ArchiveReader reader = openArchive()) {
+            if (reader.singleFileName != null) {
+                final File targetFile = resolveTarget(base, reader.singleFileName);
+                limits.addEntry(reader.singleFileName);
+                copy(reader.stream, targetFile.toPath(), data, limits);
+                locationMap.put(reader.singleFileName, targetFile);
+                return;
+            }
+            final TarArchiveInputStream tarStream = reader.tar;
+            TarArchiveEntry entry;
+            while ((entry = tarStream.getNextEntry()) != null) {
+                final String entryName = normalizeEntryName(entry.getName());
+                limits.addEntry(entryName);
+                if (entryName.isEmpty()) {
+                    continue;
+                }
+                if (entry.isDirectory()) {
+                    final File dir = resolveTarget(base, entryName);
+                    ensureDirectory(dir, extractDir);
+                    continue;
+                }
+                if (entry.isSymbolicLink()) {
+                    SystemUtils.LOG.fine("Skipping symbolic link " + entryName + " -> " + entry.getLinkName() + " in " + archiveFile);
+                    continue;
+                }
+                final File targetFile = resolveTarget(base, entryName);
+                if (entry.isLink()) {
+                    // hard link: copy the target, which must already have been extracted from this archive
+                    final File linkTarget = locationMap.get(normalizeEntryName(entry.getLinkName()));
+                    if (linkTarget == null || !linkTarget.isFile()) {
+                        SystemUtils.LOG.warning("Skipping hard link " + entryName + " to missing entry " + entry.getLinkName() + " in " + archiveFile);
                         continue;
                     }
+                    limits.addBytes(linkTarget.length());
+                    Files.copy(linkTarget.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                } else {
+                    copy(tarStream, targetFile.toPath(), data, limits);
+                }
+                locationMap.put(entryName, targetFile);
+            }
+        }
+    }
 
-                    final String fileNameFromPath = FileUtils.getFilenameFromPath(entryName);
-                    final int pathIndex = entryName.indexOf(fileNameFromPath);
-                    String tarPath = null;
-                    if (pathIndex > 0) {
-                        tarPath = entryName.substring(0, pathIndex - 1);
-                    }
+    private File resolveTarget(final Path base, final String entryName) throws IOException {
+        Path resolved;
+        try {
+            resolved = PathUtils.resolveWithin(base, entryName);
+        } catch (InvalidPathException e) {
+            // characters that are invalid on this file system: replace them, segment by segment
+            final StringBuilder valid = new StringBuilder();
+            for (String segment : entryName.split("/")) {
+                if (valid.length() > 0) {
+                    valid.append('/');
+                }
+                valid.append(StringUtils.createValidName(segment, new char[]{'.', '-'}, '_'));
+            }
+            resolved = PathUtils.resolveWithin(base, valid.toString());
+        }
+        final File parent = resolved.toFile().getParentFile();
+        final File ensuredParent = ensureDirectory(parent, base.toFile());
+        return new File(ensuredParent, resolved.getFileName().toString());
+    }
 
-                    File targetDir;
-                    if (tarPath == null) {
-                        targetDir = state.extractDir;
+    private static void copy(final InputStream in, final Path target, final byte[] data, final ExtractionLimits limits)
+            throws IOException {
+        try (OutputStream out = Files.newOutputStream(target)) {
+            int count;
+            while ((count = in.read(data)) != -1) {
+                limits.addBytes(count);
+                out.write(data, 0, count);
+            }
+        }
+    }
+
+    /**
+     * Entry names use '/', may carry a leading "./" and a trailing '/' for directories.
+     */
+    static String normalizeEntryName(final String name) {
+        if (name == null) {
+            return "";
+        }
+        String n = name.replace('\\', '/');
+        while (n.startsWith("./")) {
+            n = n.substring(2);
+        }
+        while (n.endsWith("/")) {
+            n = n.substring(0, n.length() - 1);
+        }
+        return n;
+    }
+
+    private Map<String, Boolean> getEntryIndex() throws IOException {
+        synchronized (state) {
+            if (entryIndex == null) {
+                final Map<String, Boolean> index = new LinkedHashMap<>();
+                try (ArchiveReader reader = openArchive()) {
+                    if (reader.singleFileName != null) {
+                        index.put(reader.singleFileName, Boolean.FALSE);
                     } else {
-                        targetDir = new File(state.extractDir, tarPath);
-                    }
-
-                    final File ensuredDirectory = ensureDirectory(targetDir, state.extractDir);
-                    final File targetFile = new File(ensuredDirectory, fileNameFromPath);
-                    if (!entryIsLink && targetFile.isFile()) {
-                        continue;
-                    }
-
-                    if (!entryIsLink && !targetFile.createNewFile()) {
-                        throw new IOException("Unable to create file: " + targetFile.getAbsolutePath());
-                    }
-
-                    state.locationMap.put(entryName, targetFile);
-
-                    try (FileOutputStream fileOutputStream = new FileOutputStream(targetFile);
-                         BufferedOutputStream bufferedOutputStream = new BufferedOutputStream(fileOutputStream)) {
-
-                        int count;
-                        while ((count = tarStream.read(data)) != -1) {
-                            bufferedOutputStream.write(data, 0, count);
-                            //if the entry is a link, must be saved, since the name of the next entry depends on this
-                            if (entryIsLink) {
-                                longLink = (longLink == null ? "" : longLink) + new String(data, 0, count, StandardCharsets.UTF_8);
-                            } else {
-                                longLink = null;
+                        TarArchiveEntry entry;
+                        while ((entry = reader.tar.getNextEntry()) != null) {
+                            final String name = normalizeEntryName(entry.getName());
+                            if (!name.isEmpty() && !entry.isSymbolicLink()) {
+                                index.put(name, entry.isDirectory());
                             }
                         }
-                        // the last character is \u0000, so it must be removed
-                        if (longLink != null) {
-                            longLink = longLink.substring(0, longLink.length() - 1);
-                        }
-                        bufferedOutputStream.flush();
                     }
                 }
+                entryIndex = Collections.unmodifiableMap(index);
             }
+            return entryIndex;
         }
     }
 
-    private TarArchiveInputStream buildTarInputStream() throws IOException {
-        final CompressorStreamFactory compressorStreamFactory = new CompressorStreamFactory();
-        InputStream stream = null;
-
+    /**
+     * Opens the archive: decompresses (gzip, bzip2, xz, ... auto-detected) if needed, then reads it as tar. A
+     * compressed file that does not hold a tar archive is presented as one file named after the archive without its
+     * compression extension.
+     */
+    private ArchiveReader openArchive() throws IOException {
+        InputStream raw = new BufferedInputStream(Files.newInputStream(archiveFile));
+        boolean compressed = false;
         try {
-            stream = new BufferedInputStream(Files.newInputStream(archiveFile));
-            final CompressorInputStream compressorInputStream = compressorStreamFactory.createCompressorInputStream(stream);
-            return new TarArchiveInputStream(compressorInputStream);
-        } catch (IOException | CompressorException | IllegalArgumentException ex) {
-            if (stream == null) {
-                throw new IOException("Cannot open file");
+            final String format = CompressorStreamFactory.detect(raw);
+            raw = new BufferedInputStream(new CompressorStreamFactory().createCompressorInputStream(format, raw));
+            compressed = true;
+        } catch (CompressorException | IllegalArgumentException notCompressed) {
+            // plain tar
+        }
+        raw.mark(TAR_HEADER_SIZE);
+        final byte[] header = new byte[TAR_HEADER_SIZE];
+        int n = 0;
+        int r;
+        while (n < header.length && (r = raw.read(header, n, header.length - n)) > 0) {
+            n += r;
+        }
+        raw.reset();
+        if (compressed && !TarArchiveInputStream.matches(header, n)) {
+            return new ArchiveReader(raw, singleFileName(archiveFile.getFileName().toString()));
+        }
+        return new ArchiveReader(raw, null);
+    }
+
+    private static String singleFileName(final String archiveName) {
+        final int dot = archiveName.lastIndexOf('.');
+        return dot > 0 ? archiveName.substring(0, dot) : archiveName + ".data";
+    }
+
+    private static final class ArchiveReader implements AutoCloseable {
+        final InputStream stream;
+        final TarArchiveInputStream tar;
+        final String singleFileName;
+
+        ArchiveReader(final InputStream stream, final String singleFileName) {
+            this.stream = stream;
+            this.singleFileName = singleFileName;
+            this.tar = singleFileName == null ? new TarArchiveInputStream(stream) : null;
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (tar != null) {
+                tar.close();
+            } else {
+                stream.close();
             }
-            // maybe it's just a simple tar
-            return new TarArchiveInputStream(stream);
         }
     }
 
@@ -313,59 +505,42 @@ public class VirtualDirTgz extends VirtualDirEx {
         return path.toFile();
     }
 
+    /**
+     * Lists the entries (files and directories) whose relative path matches any of the patterns (all entries if no
+     * pattern is given). Directory names carry no trailing '/'. An unreadable archive is logged and listed as empty.
+     */
     @Override
     public String[] listAll(Pattern... patterns) {
-        List<String> fileNames;
-        try (TarArchiveInputStream tis = buildTarInputStream()) {
-
-            fileNames = new ArrayList<>();
-            byte[] data = new byte[TRANSFER_BUFFER_SIZE];
-            TarArchiveEntry entry;
-            String longLink = null;
-            while ((entry = tis.getNextTarEntry()) != null) {
-                String entryName = entry.getName();
-                boolean entryIsLink = entry.isLink() || entry.isSymbolicLink();
-                if (longLink != null && longLink.startsWith(entryName)) {
-                    entryName = longLink;
-                    longLink = null;
-                }
-                // if the entry is a link, must be saved, since the name of the next entry depends on this
-                if (entryIsLink) {
-                    int count;
-                    while ((count = tis.read(data)) != -1) {
-                        longLink = (longLink == null ? "" : longLink) + new String(data, 0, count, StandardCharsets.UTF_8);
-                    }
-                } else {
-                    longLink = null;
-                    fileNames.add(entryName);
-                }
-                // the last character is \u0000, so it must be removed
-                if (longLink != null) {
-                    longLink = longLink.substring(0, longLink.length() - 1);
+        try {
+            final List<String> names = new ArrayList<>();
+            for (String name : getEntryIndex().keySet()) {
+                if (matchFilters(name, patterns)) {
+                    names.add(name);
                 }
             }
+            return names.toArray(new String[0]);
         } catch (IOException e) {
-            // cannot open/read tar, list will be empty
-            fileNames = new ArrayList<>();
+            SystemUtils.LOG.log(Level.SEVERE, "Unable to list " + archiveFile + ": " + e.getMessage(), e);
+            return new String[0];
         }
-        return fileNames.toArray(new String[0]);
     }
 
 
     private static final class VirtualDirTgzState implements CleanUpState {
         private File extractDir;
-        private HashMap<String, File> locationMap;
+        private boolean ownsExtractDir;
+        private boolean unpacked;
+        private Map<String, File> locationMap = new HashMap<>();
 
         @Override
         public synchronized void run() {
-            if (extractDir != null) {
+            if (extractDir != null && ownsExtractDir) {
                 FileUtils.deleteTree(extractDir);
-                extractDir = null;
             }
-            if (locationMap != null) {
-                locationMap.clear();
-                locationMap = null;
-            }
+            extractDir = null;
+            ownsExtractDir = false;
+            unpacked = false;
+            locationMap = new HashMap<>();
         }
     }
 }

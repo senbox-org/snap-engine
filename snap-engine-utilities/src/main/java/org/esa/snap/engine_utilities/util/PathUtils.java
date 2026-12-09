@@ -135,11 +135,40 @@ public class PathUtils {
     }
 
     public static String getFileNameWithoutExtension(Path path) {
-        if (path == null || Files.isDirectory(path)) {
+        if (path == null || path.getFileName() == null || Files.isDirectory(path)) {
             return null;
         }
         String fileName = path.getFileName().toString();
-        return fileName.substring(0, fileName.lastIndexOf("."));
+        final int dot = fileName.lastIndexOf('.');
+        return dot > 0 ? fileName.substring(0, dot) : fileName;
+    }
+
+    /**
+     * Resolves an archive entry name (zip, tar, ...) against an extraction directory and guarantees that the result
+     * stays inside that directory ("Zip Slip" protection). Both '/' and '\\' are treated as separators.
+     *
+     * @param base      the extraction directory
+     * @param entryName the entry name as stored in the archive
+     * @return the normalised absolute path of the entry inside {@code base}
+     * @throws IOException if the name is empty, absolute, carries a drive letter, or escapes {@code base}
+     */
+    public static Path resolveWithin(final Path base, final String entryName) throws IOException {
+        if (base == null) {
+            throw new IllegalArgumentException("base is null");
+        }
+        if (entryName == null || entryName.isEmpty()) {
+            throw new IOException("Archive entry has an empty name");
+        }
+        final String name = entryName.replace('\\', '/');
+        if (name.startsWith("/") || (name.length() > 1 && name.charAt(1) == ':') || name.indexOf('\0') >= 0) {
+            throw new IOException("Archive entry has an absolute path: " + entryName);
+        }
+        final Path normalizedBase = base.toAbsolutePath().normalize();
+        final Path resolved = normalizedBase.resolve(name).normalize();
+        if (!resolved.startsWith(normalizedBase)) {
+            throw new IOException("Archive entry escapes the extraction directory: " + entryName);
+        }
+        return resolved;
     }
 
 }

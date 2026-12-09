@@ -18,15 +18,23 @@ package org.esa.snap.engine_utilities.util;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
 
-import java.io.*;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
 import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
-import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -35,9 +43,10 @@ import java.util.zip.ZipOutputStream;
 public class ZipUtils {
 
     private final static String[] extList = {".zip", ".gz", ".z"};
+    private static final int BUFFER_SIZE = 64 * 1024;
 
     public static boolean isZipped(final File file) {
-        final String name = file.getName().toLowerCase();
+        final String name = file.getName().toLowerCase(Locale.ROOT);
         for (String ext : extList) {
             if (name.endsWith(ext))
                 return true;
@@ -48,7 +57,7 @@ public class ZipUtils {
     public static boolean isZipped(final Path path) {
         if(path.getFileName() == null)
             return false;
-        final String name = path.getFileName().toString().toLowerCase();
+        final String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
         for (String ext : extList) {
             if (name.endsWith(ext))
                 return true;
@@ -57,11 +66,11 @@ public class ZipUtils {
     }
 
     public static boolean isZip(final File inputFile) {
-        return inputFile.getName().toLowerCase().endsWith(".zip");
+        return inputFile.getName().toLowerCase(Locale.ROOT).endsWith(".zip");
     }
 
     public static boolean isZip(final Path inputPath) {
-        return inputPath.getFileName() != null && inputPath.getFileName().toString().toLowerCase().endsWith(".zip");
+        return inputPath.getFileName() != null && inputPath.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip");
     }
 
     @Deprecated
@@ -69,19 +78,27 @@ public class ZipUtils {
         return findInZip(file, prefix, suffix, "") != null;
     }
 
+    /**
+     * Finds the first file entry whose lower-cased name starts with {@code prefix}, ends with {@code suffix} and
+     * contains {@code contains} (all compared case-insensitively).
+     *
+     * @return the entry, or null if none matches or the file cannot be read as a zip
+     */
     public static ZipEntry findInZip(final File file, final String prefix, final String suffix, final String contains) {
+        final String lowerPrefix = prefix.toLowerCase(Locale.ROOT);
+        final String lowerSuffix = suffix.toLowerCase(Locale.ROOT);
+        final String lowerContains = contains.toLowerCase(Locale.ROOT);
         try {
             final File cachedFile = FileUtils.getCachedFile(file);
-            final ZipFile productZip = new ZipFile(cachedFile, ZipFile.OPEN_READ);
-
-            final Optional result = productZip.stream()
-                    .filter(ze -> !ze.isDirectory())
-                    .filter(ze -> ze.getName().toLowerCase().endsWith(suffix.toLowerCase()))
-                    .filter(ze -> ze.getName().toLowerCase().startsWith(prefix.toLowerCase()))
-                    .filter(ze -> ze.getName().toLowerCase().contains(contains.toLowerCase()))
-                    .findFirst();
-            if(result.isPresent()) {
-                return (ZipEntry)result.get();
+            try (ZipFile productZip = new ZipFile(cachedFile, ZipFile.OPEN_READ)) {
+                final Optional<? extends ZipEntry> result = productZip.stream()
+                        .filter(ze -> !ze.isDirectory())
+                        .filter(ze -> {
+                            final String name = ze.getName().toLowerCase(Locale.ROOT);
+                            return name.endsWith(lowerSuffix) && name.startsWith(lowerPrefix) && name.contains(lowerContains);
+                        })
+                        .findFirst();
+                return result.orElse(null);
             }
         } catch (Exception e) {
             SystemUtils.LOG.warning("unable to read zip file " + file + ": " + e.getMessage());
@@ -89,84 +106,100 @@ public class ZipUtils {
         return null;
     }
 
+    /**
+     * @return the folder (ending in '/') holding the first entry whose name ends with {@code headerFileName}
+     * (case-insensitive), or "" if it is at the root or not found
+     */
     public static String getRootFolder(final File file, final String headerFileName) throws IOException {
-        final ZipFile productZip = new ZipFile(file, ZipFile.OPEN_READ);
-
-        final Optional result = productZip.stream()
-                .filter(ze -> !ze.isDirectory())
-                .filter(ze -> ze.getName().toLowerCase().endsWith(headerFileName))
-                .findFirst();
-        if (result.isPresent()) {
-            ZipEntry ze = (ZipEntry) result.get();
-            String path = ze.toString();
-            int sepIndex = path.lastIndexOf('/');
-            if (sepIndex > 0) {
-                return path.substring(0, sepIndex) + '/';
-            } else {
-                return "";
+        final String lowerHeader = headerFileName.toLowerCase(Locale.ROOT);
+        try (ZipFile productZip = new ZipFile(file, ZipFile.OPEN_READ)) {
+            final Optional<? extends ZipEntry> result = productZip.stream()
+                    .filter(ze -> !ze.isDirectory())
+                    .filter(ze -> ze.getName().toLowerCase(Locale.ROOT).endsWith(lowerHeader))
+                    .findFirst();
+            if (result.isPresent()) {
+                final String path = result.get().getName();
+                final int sepIndex = path.lastIndexOf('/');
+                if (sepIndex > 0) {
+                    return path.substring(0, sepIndex) + '/';
+                }
             }
+            return "";
         }
-        return "";
     }
 
+    /**
+     * Checks that the file is a readable zip archive with at least one entry. Only the central directory is read,
+     * so this is cheap for large archives; a truncated download has no central directory and is reported invalid.
+     * Damage inside an entry's data is detected later, when the entry is read.
+     */
     public static boolean isValid(final File file) {
         try (ZipFile zipfile = new ZipFile(file)) {
-            try (ZipInputStream zis = new ZipInputStream(new FileInputStream(file))) {
-                ZipEntry ze = zis.getNextEntry();
-                if (ze == null) {
-                    return false;
-                }
-                while (ze != null) {
-                    // if it throws an exception fetching any of the following then we know the file is corrupted.
-                    try (InputStream in = zipfile.getInputStream(ze)) {
-                        ze.getCrc();
-                        ze.getCompressedSize();
-                        ze = zis.getNextEntry();
-                    } catch (IOException e) {
-                        return false;
-                    }
-                }
-                return true;
-            } catch (IOException e) {
-                return false;
-            }
+            return zipfile.entries().hasMoreElements();
         } catch (IOException e) {
             return false;
         }
     }
 
+    /**
+     * Extracts a zip archive.
+     * <p>
+     * Every entry must resolve inside {@code destination} (entries with {@code ..} or absolute paths are rejected with
+     * an IOException). Files that already exist with the entry's size are kept; other files are written to a temporary
+     * file first and moved into place, so an interrupted extraction never leaves a truncated file behind.
+     * Total size and entry count are limited by {@link ExtractionLimits}.
+     *
+     * @param keepFolderStructure true to recreate the archive's folders; false to put every file directly into
+     *                            {@code destination} (two entries with the same file name are then an error)
+     */
     public static void unzip(Path sourceFile, Path destination, boolean keepFolderStructure) throws IOException {
+        unzip(sourceFile, destination, keepFolderStructure, ExtractionLimits.fromSystemProperties());
+    }
+
+    static void unzip(Path sourceFile, Path destination, boolean keepFolderStructure, ExtractionLimits limits)
+            throws IOException {
         if (sourceFile == null || destination == null) {
             throw new IllegalArgumentException("One of the arguments is null");
         }
-        if (!Files.exists(destination)) {
-            Files.createDirectory(destination);
-        }
-        byte[] buffer;
+        Files.createDirectories(destination);
+        final byte[] buffer = new byte[BUFFER_SIZE];
+        final Set<Path> written = new HashSet<>();
         try (ZipFile zipFile = new ZipFile(sourceFile.toFile())) {
-            ZipEntry entry;
-            Enumeration<? extends ZipEntry> entries = zipFile.entries();
+            final Enumeration<? extends ZipEntry> entries = zipFile.entries();
             while (entries.hasMoreElements()) {
-                entry = entries.nextElement();
-                if (entry.isDirectory() && !keepFolderStructure)
+                final ZipEntry entry = entries.nextElement();
+                limits.addEntry(entry.getName());
+                // validate every entry, also the ones that are skipped or flattened
+                final Path entryPath = PathUtils.resolveWithin(destination, entry.getName());
+                if (entry.isDirectory()) {
+                    if (keepFolderStructure) {
+                        Files.createDirectories(entryPath);
+                    }
                     continue;
-                Path filePath = destination.resolve(entry.getName());
-                Path strippedFilePath = destination.resolve(filePath.getFileName());
-                if (!Files.exists(filePath)) {
-                    if (entry.isDirectory()) {
-                        Files.createDirectories(filePath);
-                    } else {
-                        try (InputStream inputStream = zipFile.getInputStream(entry)) {
-                            try (BufferedOutputStream bos = new BufferedOutputStream(
-                                    new FileOutputStream(keepFolderStructure ? filePath.toFile() : strippedFilePath.toFile()))) {
-                                buffer = new byte[4096];
-                                int read;
-                                while ((read = inputStream.read(buffer)) > 0) {
-                                    bos.write(buffer, 0, read);
-                                }
-                            }
+                }
+                final Path target = keepFolderStructure ? entryPath
+                        : PathUtils.resolveWithin(destination, entryPath.getFileName().toString());
+                if (!written.add(target)) {
+                    throw new IOException("Two zip entries extract to the same file " + target + " in " + sourceFile);
+                }
+                if (Files.isRegularFile(target) && entry.getSize() >= 0 && Files.size(target) == entry.getSize()) {
+                    limits.addBytes(entry.getSize());
+                    continue;
+                }
+                Files.createDirectories(target.getParent());
+                final Path tmp = Files.createTempFile(target.getParent(), target.getFileName().toString(), ".part");
+                try {
+                    try (InputStream inputStream = zipFile.getInputStream(entry);
+                         OutputStream out = Files.newOutputStream(tmp)) {
+                        int read;
+                        while ((read = inputStream.read(buffer)) > 0) {
+                            limits.addBytes(read);
+                            out.write(buffer, 0, read);
                         }
                     }
+                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(tmp);
                 }
             }
         }
@@ -179,7 +212,7 @@ public class ZipUtils {
         }
     }
 
-    private static void addToZipFile(File file, ZipOutputStream zipStream) {
+    private static void addToZipFile(File file, ZipOutputStream zipStream) throws IOException {
 
         try (FileInputStream inputStream = new FileInputStream(file.getPath())) {
 
@@ -187,14 +220,13 @@ public class ZipUtils {
             entry.setCreationTime(FileTime.fromMillis(file.lastModified()));
             zipStream.putNextEntry(entry);
 
-            final byte[] readBuffer = new byte[2048];
+            final byte[] readBuffer = new byte[BUFFER_SIZE];
             int amountRead;
 
             while ((amountRead = inputStream.read(readBuffer)) > 0) {
                 zipStream.write(readBuffer, 0, amountRead);
             }
-        } catch (Exception e) {
-            SystemUtils.LOG.severe("Unable to zip " + file);
+            zipStream.closeEntry();
         }
     }
 }

@@ -170,69 +170,14 @@ public class FileHelper {
         }
     }
 
-    private static boolean wasSymlink(ZipFile zipFile, ZipEntry zipEntry) {
-        if (!zipEntry.isDirectory() && zipEntry.getSize() < 4096) {
-            try (InputStream inputStream = zipFile.getInputStream(zipEntry)) {
-                try (InputStreamReader inputStreamReader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
-                    try (BufferedReader bufferedReader = new BufferedReader(inputStreamReader)) {
-                        String fileContent = bufferedReader.readLine();
-                        if(fileContent.replaceAll("[\\d\\w\\\\/.\\-+]*","").isEmpty()) {
-                            Path target = Paths.get(fileContent);
-                            Path zipDir = Paths.get(zipFile.getName()).getParent();
-                            Path zipEntryPath = Paths.get(zipEntry.getName());
-                            Path zipEntryDir = zipEntryPath.getParent();
-                            Path zipEntryAbsolutePath = zipDir.resolve(zipEntryDir);
-                            String targetAbsolutePath = new File(zipEntryAbsolutePath.resolve(target).toString()).getCanonicalPath();
-                            Path linkPath = zipEntryAbsolutePath.resolve(zipEntryPath.getFileName());
-                            // make sure we compare two canonical paths
-                            if (targetAbsolutePath.startsWith(new File(zipDir.toString()).getCanonicalPath().toString())) {
-                                Files.createSymbolicLink(linkPath, target);
-                                return true;
-                            }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                //ignore
-            }
-        }
-        return false;
-    }
-
+    /**
+     * Extracts a zip archive; delegates to {@link org.esa.snap.engine_utilities.util.ZipUtils#unzip(Path, Path, boolean)},
+     * which rejects entries that would land outside {@code destination}.
+     * <p>
+     * (This used to guess that small text entries were symbolic links and to create those links next to the source
+     * zip; that guess also matched ordinary small text files and has been removed.)
+     */
     public static void unzip(Path sourceFile, Path destination, boolean keepFolderStructure) throws IOException {
-        if (sourceFile == null || destination == null) {
-            throw new IllegalArgumentException("One of the arguments is null");
-        }
-        if (!Files.exists(destination)) {
-            Files.createDirectory(destination);
-        }
-        byte[] buffer;
-        try (ZipFile zipFile = new ZipFile(sourceFile.toFile())) {
-            ZipEntry entry;
-            Enumeration<? extends ZipEntry> entries = zipFile.entries();
-            while (entries.hasMoreElements()) {
-                entry = entries.nextElement();
-                if (entry.isDirectory() && !keepFolderStructure)
-                    continue;
-                Path filePath = destination.resolve(entry.getName());
-                Path strippedFilePath = destination.resolve(filePath.getFileName());
-                if (!Files.exists(filePath)) {
-                    if (entry.isDirectory()) {
-                        Files.createDirectories(filePath);
-                    } else if(!wasSymlink(zipFile, entry)){
-                        try (InputStream inputStream = zipFile.getInputStream(entry)) {
-                            try (BufferedOutputStream bos = new BufferedOutputStream(
-                                    new FileOutputStream(keepFolderStructure ? filePath.toFile() : strippedFilePath.toFile()))) {
-                                buffer = new byte[4096];
-                                int read;
-                                while ((read = inputStream.read(buffer)) > 0) {
-                                    bos.write(buffer, 0, read);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        org.esa.snap.engine_utilities.util.ZipUtils.unzip(sourceFile, destination, keepFolderStructure);
     }
 }

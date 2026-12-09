@@ -56,8 +56,12 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
         add(".z");
         add(".tar");
         add(".bz");
+        add(".bz2");
         add(".lzh");
         add(".tbz");
+        add(".tbz2");
+        add(".xz");
+        add(".txz");
     }};
 
     private int depth;
@@ -78,7 +82,7 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
             if (isPackedFile(path)) {
                 // the path represents an archive
                 String fileName = path.getFileName().toString();
-                if (VirtualDirTgz.isTgz(fileName) || VirtualDirEx.isTar(fileName) || VirtualDirEx.isGz(fileName)) {
+                if (isTarOrCompressedFile(fileName)) {
                     return new VirtualDirTgz(path);
                 } else {
                     // check if the file represents a zip archive
@@ -144,6 +148,16 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
     public static boolean isTar(String filename) {
         final String lcName = filename.toLowerCase();
         return lcName.endsWith(".tar");
+    }
+
+    /**
+     * @return true for names handled by {@link VirtualDirTgz}: tar, tar.gz/tgz, tar.bz2/tbz, tar.xz/txz and single
+     * gzip/bzip2/xz-compressed files
+     */
+    static boolean isTarOrCompressedFile(String fileName) {
+        final String lc = fileName.toLowerCase(java.util.Locale.ROOT);
+        return VirtualDirTgz.isTgz(lc) || VirtualDirTgz.isTbz(lc) || VirtualDirTgz.isTxz(lc) || isTar(lc) || isGz(lc)
+                || lc.endsWith(".bz2") || lc.endsWith(".bz") || lc.endsWith(".xz");
     }
 
     /**
@@ -223,9 +237,7 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
      */
     public String[] listAll(Pattern... patterns) {
         File baseFile = getBaseFile();
-        if (VirtualDirEx.isTar(baseFile.getPath()) || VirtualDirTgz.isTgz(baseFile.getPath()) || VirtualDirEx.isGz(baseFile.getPath())) {
-            return listAll();
-        } else {
+        {
             List<String> filesAndFolders;
             try {
                 if (isArchive()) {
@@ -271,20 +283,12 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
                     public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                         String zipEntryPath = remoteFirstSeparatorIfExists(file.toString());
                         if (isTar(zipEntryPath)) {
+                            // list the inner tar without extracting it; the copy of the tar is removed afterwards.
+                            // (The names are listed relative to the tar, as before.)
                             File temporaryFile = getFile(zipEntryPath);
-                            try {
-                                VirtualDirTgz innerTar = new VirtualDirTgz(temporaryFile.toPath()) {
-                                    @Override
-                                    public void close() {
-                                        // do nothing
-                                    }
-                                };
-                                innerTar.ensureUnpacked(getTempDir());
-                                String[] innerFiles = innerTar.listAll();
-                                for (String innerFile : innerFiles) {
-                                    if (matchFilters(innerFile, patterns)) {
-                                        filesAndFolders.add(innerFile);
-                                    }
+                            try (VirtualDirTgz innerTar = new VirtualDirTgz(temporaryFile.toPath())) {
+                                for (String innerFile : innerTar.listAll(patterns)) {
+                                    filesAndFolders.add(innerFile);
                                 }
                             } finally {
                                 temporaryFile.delete();

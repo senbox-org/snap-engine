@@ -24,7 +24,19 @@ import org.junit.Test;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
+
 import java.io.File;
+import java.io.FileNotFoundException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.regex.Pattern;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
@@ -37,6 +49,203 @@ import static org.junit.Assert.*;
 
 
 public class VirtualDirTgzTest {
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    /** name/content pairs; content null = directory entry; content starting with "->" = symlink, "=>" = hard link */
+    static Path createTar(final Path tarFile, final boolean gzip, final String... nameContentPairs) throws IOException {
+        try (OutputStream fileOut = Files.newOutputStream(tarFile);
+             OutputStream maybeGz = gzip ? new GzipCompressorOutputStream(fileOut) : fileOut;
+             TarArchiveOutputStream tarOut = new TarArchiveOutputStream(maybeGz)) {
+            tarOut.setLongFileMode(TarArchiveOutputStream.LONGFILE_GNU);
+            for (int i = 0; i < nameContentPairs.length; i += 2) {
+                final String name = nameContentPairs[i];
+                final String content = nameContentPairs[i + 1];
+                final TarArchiveEntry entry;
+                if (content == null) {
+                    entry = new TarArchiveEntry(name.endsWith("/") ? name : name + "/");
+                } else if (content.startsWith("->")) {
+                    entry = new TarArchiveEntry(name, TarArchiveEntry.LF_SYMLINK);
+                    entry.setLinkName(content.substring(2));
+                } else if (content.startsWith("=>")) {
+                    entry = new TarArchiveEntry(name, TarArchiveEntry.LF_LINK);
+                    entry.setLinkName(content.substring(2));
+                } else {
+                    entry = new TarArchiveEntry(name, true); // keep absolute names for the traversal tests
+                    entry.setSize(content.getBytes(StandardCharsets.UTF_8).length);
+                }
+                tarOut.putArchiveEntry(entry);
+                if (content != null && !content.startsWith("->") && !content.startsWith("=>")) {
+                    tarOut.write(content.getBytes(StandardCharsets.UTF_8));
+                }
+                tarOut.closeArchiveEntry();
+            }
+            tarOut.finish();
+        }
+        return tarFile;
+    }
+
+    private static String read(File f) throws IOException {
+        return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    public void testTarSlipIsRejected() throws Exception {
+        final Path root = tmp.newFolder("root").toPath();
+        final Path tar = createTar(root.resolve("evil.tar"), false, "ok.txt", "ok", "../tarslip.txt", "pwned");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            try {
+                dir.getFile("ok.txt");
+                fail("a ../ entry must abort the extraction");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("escapes"));
+            }
+            assertNull("nothing is published after a failed extraction", dir.getTempDir());
+        }
+        assertFalse(Files.exists(root.resolve("tarslip.txt")));
+    }
+
+    @Test
+    public void testAbsoluteEntryIsRejected() throws Exception {
+        final Path root = tmp.newFolder("root").toPath();
+        final Path tar = createTar(root.resolve("evil.tar"), false, "/etc/evil.txt", "pwned");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            dir.getFile("etc/evil.txt");
+            fail("an absolute entry must abort the extraction");
+        } catch (IOException expected) {
+            // ok
+        }
+    }
+
+    @Test
+    public void testFileNameRepeatedInPathGoesToTheRightFolder() throws Exception {
+        // entry "abc/c": the file name "c" also occurs in the folder name
+        final Path root = tmp.newFolder("root").toPath();
+        final Path tar = createTar(root.resolve("p.tar"), false, "abc/c", "ABC_C", "a/c", "A_C");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            assertEquals("ABC_C", read(dir.getFile("abc/c")));
+            assertEquals("A_C", read(dir.getFile("a/c")));
+        }
+    }
+
+    @Test
+    public void testExists() throws Exception {
+        final Path root = tmp.newFolder("root").toPath();
+        final Path tar = createTar(root.resolve("p.tar"), true, "PROD/meta.xml", "<m/>");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            assertTrue(dir.exists("PROD/meta.xml"));
+            assertTrue(dir.exists("PROD"));
+            assertTrue(dir.exists("./PROD/"));
+            assertFalse(dir.exists("nope/does/not/exist"));
+            assertNull("exists() must not extract", dir.getTempDir());
+        }
+    }
+
+    @Test
+    public void testListAllAppliesPatterns() throws Exception {
+        final Path root = tmp.newFolder("root").toPath();
+        final Path tar = createTar(root.resolve("p.tgz"), true, "PROD/", null, "PROD/meta.xml", "<m/>", "PROD/img.tif", "x");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            assertEquals(Arrays.asList("PROD", "PROD/meta.xml", "PROD/img.tif"), Arrays.asList(dir.listAll()));
+            assertEquals(Arrays.asList("PROD/meta.xml"), Arrays.asList(dir.listAll(Pattern.compile(".*\\.xml"))));
+            assertEquals(Arrays.asList("PROD/meta.xml", "PROD/img.tif"), Arrays.asList(dir.listAllFiles()));
+            assertTrue(dir.isCompressed());
+        }
+    }
+
+    @Test
+    public void testUnreadableArchiveListsEmptyAndThrowsOnGetFile() throws Exception {
+        final Path bad = tmp.newFile("bad.tar.gz").toPath();
+        Files.write(bad, new byte[]{0x1f, (byte) 0x8b, 1, 2, 3}); // gzip magic, then garbage
+        try (VirtualDirTgz dir = new VirtualDirTgz(bad)) {
+            assertEquals(0, dir.listAll().length);
+            try {
+                dir.getFile("x");
+                fail("corrupt archive");
+            } catch (IOException expected) {
+                // ok
+            }
+        }
+    }
+
+    @Test
+    public void testSymlinkSkippedHardLinkCopied() throws Exception {
+        final Path root = tmp.newFolder("root").toPath();
+        final Path tar = createTar(root.resolve("p.tar"), false,
+                                   "data/a.txt", "AAA", "data/sym", "->/etc/passwd", "data/hard", "=>data/a.txt");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            assertEquals("AAA", read(dir.getFile("data/hard")));
+            try {
+                dir.getFile("data/sym");
+                fail("symbolic links are not extracted");
+            } catch (FileNotFoundException expected) {
+                // ok
+            }
+            assertFalse(Arrays.asList(dir.listAll()).contains("data/sym"));
+        }
+    }
+
+    @Test
+    public void testPlainGzipFileIsOneEntry() throws Exception {
+        final Path gz = tmp.getRoot().toPath().resolve("orbit.EOF.gz");
+        try (OutputStream out = new GzipCompressorOutputStream(Files.newOutputStream(gz))) {
+            out.write("<Earth_Explorer_File/>".getBytes(StandardCharsets.UTF_8));
+        }
+        try (VirtualDirTgz dir = new VirtualDirTgz(gz)) {
+            assertEquals(Arrays.asList("orbit.EOF"), Arrays.asList(dir.listAll()));
+            assertEquals("<Earth_Explorer_File/>", read(dir.getFile("orbit.EOF")));
+        }
+    }
+
+    @Test
+    public void testConcurrentGetFile() throws Exception {
+        final Path root = tmp.newFolder("root").toPath();
+        final String[] pairs = new String[40];
+        for (int i = 0; i < 20; i++) {
+            pairs[2 * i] = "f" + i + ".txt";
+            pairs[2 * i + 1] = "content " + i;
+        }
+        final Path tar = createTar(root.resolve("p.tar.gz"), true, pairs);
+        final ExecutorService pool = Executors.newFixedThreadPool(8);
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            final List<Future<String>> results = new ArrayList<>();
+            for (int i = 0; i < 20; i++) {
+                final int k = i;
+                results.add(pool.submit(() -> read(dir.getFile("f" + k + ".txt"))));
+            }
+            for (int i = 0; i < 20; i++) {
+                assertEquals("content " + i, results.get(i).get());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testCallerSuppliedFolderIsNotDeletedOnClose() throws Exception {
+        final Path root = tmp.newFolder("root").toPath();
+        final Path tar = createTar(root.resolve("p.tar"), false, "a.txt", "A");
+        final File folder = tmp.newFolder("mine");
+        final VirtualDirTgz dir = new VirtualDirTgz(tar);
+        dir.ensureUnpacked(folder);
+        assertEquals("A", read(new File(folder, "a.txt")));
+        dir.close();
+        assertTrue("a folder passed in belongs to the caller", folder.isDirectory());
+        assertTrue(new File(folder, "a.txt").isFile());
+    }
+
+    @Test
+    public void testGetFileCannotEscape() throws Exception {
+        final Path root = tmp.newFolder("root").toPath();
+        final Path tar = createTar(root.resolve("p.tar"), false, "a.txt", "A");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            dir.getFile("../p.tar");
+            fail("getFile must not resolve outside the extraction folder");
+        } catch (IOException expected) {
+            // ok
+        }
+    }
 
     @Test
     public void testIsTgz() {
