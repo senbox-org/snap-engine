@@ -341,4 +341,63 @@ public class TestStackUtils {
         }
         secondaryMetadata.addElement(sec1Meta);
     }
+
+    @Test
+    public void testGetProductTimesOfLegacySlaveMetadataStack() throws Exception {
+        final Product product = createStackProduct(4);
+        // an old stack: the secondary root still carries its legacy name
+        product.getMetadataRoot().getElement(AbstractMetadata.SECONDARY_METADATA_ROOT)
+                .setName(AbstractMetadata.LEGACY_SLAVE_METADATA_ROOT);
+        final ProductData.UTC[] utc = StackUtils.getProductTimes(product);
+        assertEquals("WarpOp reads times[1]", 2, utc.length);
+    }
+
+    @Test
+    public void testBandListMembershipIsByWholeName() throws Exception {
+        final int w = 10, h = 10;
+        final Product product = TestUtils.createProduct("type", w, h);
+        TestUtils.createBand(product, "Sigma0_VV_ref_01Jan21", w, h);
+        TestUtils.createBand(product, "Sigma0_VV", w, h);
+        StackUtils.saveReferenceProductBandNames(product, new String[]{"Sigma0_VV_ref_01Jan21"});
+        TestUtils.createBand(product, "Sigma0_VV_sec_01Feb21", w, h);
+        addStackMetadata(product, "product2_01Feb21");
+        StackUtils.saveSecondaryProductBandNames(product, "product2_01Feb21", new String[]{"Sigma0_VV_sec_01Feb21"});
+
+        assertTrue(StackUtils.isReferenceBand("Sigma0_VV_ref_01Jan21", product));
+        assertFalse("a prefix of a listed name is not a member", StackUtils.isReferenceBand("Sigma0_VV", product));
+        assertTrue(StackUtils.isSecondaryBand("Sigma0_VV_sec_01Feb21", product));
+        assertFalse(StackUtils.isSecondaryBand("Sigma0_VV", product));
+        assertNull(StackUtils.findOriginalSecondaryProductName(product, product.getBand("Sigma0_VV")));
+        assertEquals("product2_01Feb21",
+                     StackUtils.findOriginalSecondaryProductName(product, product.getBand("Sigma0_VV_sec_01Feb21")));
+    }
+
+    @Test
+    public void testEmptyReferenceListFallsBackToBandNames() throws Exception {
+        final Product product = createStackProduct(4);
+        product.getMetadataRoot().getElement(AbstractMetadata.SECONDARY_METADATA_ROOT)
+                .setAttributeString(AbstractMetadata.REFERENCE_BANDS, " ");
+        assertArrayEquals(new String[]{"band_ref1_01Jan21"}, StackUtils.getReferenceBandNames(product));
+        // isReferenceBand must agree with getReferenceBandNames
+        assertTrue(StackUtils.isReferenceBand("band_ref1_01Jan21", product));
+    }
+
+    @Test
+    public void testUnknownSecondaryProductName() throws Exception {
+        final Product product = createStackProduct(4);
+        assertNull(StackUtils.getSecondaryMetadata(product, "no-such-product"));
+        // a product name without "_" used to throw StringIndexOutOfBoundsException; like getSecondaryBandNames,
+        // the fallback then matches every secondary band
+        assertEquals(StackUtils.getSecondaryBandNames(product, "nounderscore").length > 0,
+                     StackUtils.isSecondaryBand("band_sec2_01Feb21", product, "nounderscore"));
+        assertTrue(StackUtils.isSecondaryBand("band_sec2_01Feb21", product, "x_01Feb21"));
+    }
+
+    @Test
+    public void testContainsName() {
+        assertTrue(StackUtils.containsName("a b  c", "b"));
+        assertFalse(StackUtils.containsName("ab bc", "b"));
+        assertFalse(StackUtils.containsName("", "b"));
+        assertFalse(StackUtils.containsName("a", ""));
+    }
 }

@@ -21,6 +21,7 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.util.Guardian;
 import org.esa.snap.core.util.StringUtils;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.engine_utilities.datamodel.AbstractMetadata;
 
 import java.util.*;
@@ -57,12 +58,28 @@ public final class StackUtils {
     }
 
     /**
+     * Band-name lists in the metadata are space separated; membership is by whole name (a name that is a prefix of a
+     * listed name, e.g. "Sigma0_VV" vs "Sigma0_VV_ref_01Jan2020", is not a member).
+     */
+    static boolean containsName(final String spaceSeparatedNames, final String name) {
+        if (spaceSeparatedNames == null || name == null || name.isEmpty()) {
+            return false;
+        }
+        for (String n : spaceSeparatedNames.trim().split("\\s+")) {
+            if (n.equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Read a metadata attribute by new name, falling back to legacy name if not found.
      */
     private static String getMetadataAttribute(final MetadataElement elem, final String newName, final String legacyName) {
-        String value = elem.getAttributeString(newName, "");
+        String value = elem.getAttributeString(newName, "").trim();
         if (value.isEmpty()) {
-            value = elem.getAttributeString(legacyName, "");
+            value = elem.getAttributeString(legacyName, "").trim();
         }
         return value;
     }
@@ -234,7 +251,7 @@ public final class StackUtils {
             final String[] savedSecondaryBandArray = savedSecondaryBands.split(" ");
             boolean allValid = true;
             for (String secBandName : savedSecondaryBandArray) {
-                if (targetProduct.getBand(secBandName) == null || secondaryBands.contains(secBandName)) {
+                if (targetProduct.getBand(secBandName) == null || containsName(secondaryBands, secBandName)) {
                     allValid = false;
                     break;
                 }
@@ -260,7 +277,7 @@ public final class StackUtils {
             for (MetadataElement elem : secondaryMetadataRoot.getElements()) {
                 final String secBandNames = getMetadataAttribute(elem,
                         AbstractMetadata.SECONDARY_BANDS, AbstractMetadata.LEGACY_SLAVE_BANDS);
-                if (secBandNames.contains(secBandName)) {
+                if (containsName(secBandNames, secBandName)) {
                     return elem.getName();
                 }
             }
@@ -306,7 +323,7 @@ public final class StackUtils {
         final MetadataElement secondaryMetadataRoot = findSecondaryMetadataRoot(sourceProduct);
         if (secondaryMetadataRoot != null) {
             final MetadataElement elem = secondaryMetadataRoot.getElement(secProductName);
-            return elem.createDeepClone();
+            return elem != null ? elem.createDeepClone() : null;
         }
         return null;
     }
@@ -353,7 +370,10 @@ public final class StackUtils {
         if (secondaryMetadataRoot != null) {
             final String refBandNames = getMetadataAttribute(secondaryMetadataRoot,
                     AbstractMetadata.REFERENCE_BANDS, AbstractMetadata.LEGACY_MASTER_BANDS);
-            return refBandNames.contains(bandName);
+            if (!refBandNames.isEmpty()) {
+                return containsName(refBandNames, bandName);
+            }
+            // no reference band list: same fallback as getReferenceBandNames
         }
 
         // Fallback: check for _ref or legacy _mst in band names
@@ -392,15 +412,18 @@ public final class StackUtils {
 
         if (secondaryMetadataRoot != null) {
             final MetadataElement elem = secondaryMetadataRoot.getElement(secProductName);
-            final String secBandNames = getMetadataAttribute(elem,
-                    AbstractMetadata.SECONDARY_BANDS, AbstractMetadata.LEGACY_SLAVE_BANDS);
-            if(!secBandNames.isEmpty()) {
-                return secBandNames.contains(bandName);
+            if (elem != null) {
+                final String secBandNames = getMetadataAttribute(elem,
+                        AbstractMetadata.SECONDARY_BANDS, AbstractMetadata.LEGACY_SLAVE_BANDS);
+                if (!secBandNames.isEmpty()) {
+                    return containsName(secBandNames, bandName);
+                }
             }
         }
 
         // Fallback: check for _sec or legacy _slv in band names
-        String dateSuffix = secProductName.substring(secProductName.lastIndexOf('_')).toLowerCase();
+        final String dateSuffix = secProductName.contains("_") ?
+                secProductName.substring(secProductName.lastIndexOf('_')).toLowerCase() : "";
         for(String srcBandName : sourceProduct.getBandNames()) {
             final String name = srcBandName.toLowerCase();
             if((name.contains(SEC) || name.contains(SLV)) && name.endsWith(dateSuffix) && srcBandName.contains(bandName)) {
@@ -486,7 +509,7 @@ public final class StackUtils {
             for (MetadataElement elem : secondaryMetadataRoot.getElements()) {
                 final String secBandNames = getMetadataAttribute(elem,
                         AbstractMetadata.SECONDARY_BANDS, AbstractMetadata.LEGACY_SLAVE_BANDS);
-                if (refPol == null && secBandNames.contains(secBandName)) {
+                if (refPol == null && containsName(secBandNames, secBandName)) {
                     return elem.getName();
                 } else if (refPol != null) {
                     // find secondary with same pol
@@ -500,7 +523,7 @@ public final class StackUtils {
                                 return elem.getName();
                         }
                     }
-                    if (!polExist && secBandNames.contains(secBandName)) {
+                    if (!polExist && containsName(secBandNames, secBandName)) {
                         return elem.getName();
                     }
                 }
@@ -521,12 +544,16 @@ public final class StackUtils {
         if (absRoot != null) {
             utcList.add(absRoot.getAttributeUTC(AbstractMetadata.first_line_time));
 
-            // add secondary times
-            final MetadataElement secondaryMetadataRoot = sourceProduct.getMetadataRoot().getElement(
-                    AbstractMetadata.SECONDARY_METADATA_ROOT);
+            // add secondary times (also from stacks that still use the legacy Slave_Metadata name)
+            final MetadataElement secondaryMetadataRoot = findSecondaryMetadataRoot(sourceProduct);
             if (secondaryMetadataRoot != null) {
                 for (MetadataElement elem : secondaryMetadataRoot.getElements()) {
-                    utcList.add(elem.getAttributeUTC(AbstractMetadata.first_line_time));
+                    if (elem.containsAttribute(AbstractMetadata.first_line_time)) {
+                        utcList.add(elem.getAttributeUTC(AbstractMetadata.first_line_time));
+                    } else {
+                        SystemUtils.LOG.warning("Secondary metadata " + elem.getName() + " has no "
+                                                        + AbstractMetadata.first_line_time);
+                    }
                 }
             }
         }
