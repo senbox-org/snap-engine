@@ -22,8 +22,6 @@ import org.esa.snap.engine_utilities.datamodel.Orbits;
 import org.esa.snap.engine_utilities.datamodel.PosVector;
 
 public final class GeoUtils {
-    private static final double EPS5 = 1e-5;
-    private static final double EPS = 1e-10;
 
     public enum EarthModel {WGS84, GRS80}
 
@@ -132,48 +130,21 @@ public final class GeoUtils {
     }
 
     /**
-     * Convert cartesian XYZ coordinate into geodetic coordinate with specified geodetic system.
+     * Convert cartesian XYZ coordinate into geodetic coordinate with specified geodetic system (Bowring's method,
+     * full double precision; poles and the antimeridian are handled).
      *
      * @param xyz       The xyz coordinate of the given pixel.
      * @param geoPos    The geodetic coordinate of the given pixel.
      * @param geoSystem The geodetic system.
      */
     public static void xyz2geo(final double[] xyz, final GeoPos geoPos, final EarthModel geoSystem) {
-        double a;
-        double b;
-        double e2;
-        double ep2;
-
         if (geoSystem == EarthModel.WGS84) {
-            a = WGS84.a;
-            b = WGS84.b;
-            e2 = WGS84.e2;
-            ep2 = WGS84.ep2;
+            xyz2geo(xyz, geoPos, WGS84.a, WGS84.b, WGS84.e2, WGS84.ep2);
         } else if (geoSystem == EarthModel.GRS80) {
-            a = GRS80.a;
-            b = GRS80.b;
-            e2 = GRS80.e2;
-            ep2 = GRS80.ep2;
+            xyz2geo(xyz, geoPos, GRS80.a, GRS80.b, GRS80.e2, GRS80.ep2);
         } else {
             throw new OperatorException("Incorrect geodetic system");
         }
-
-        final double x = xyz[0];
-        final double y = xyz[1];
-        final double z = xyz[2];
-        final double s = Math.sqrt(x * x + y * y);
-        final double theta = Math.atan(z * a / (s * b));
-
-        geoPos.lon = (float) (Math.atan(y / x) * Constants.RTOD);
-
-        if (geoPos.lon < 0.0 && y >= 0.0) {
-            geoPos.lon += 180.0;
-        } else if (geoPos.lon > 0.0 && y < 0.0) {
-            geoPos.lon -= 180.0;
-        }
-
-        geoPos.lat = (float) (Math.atan((z + ep2 * b * Math.pow(Math.sin(theta), 3)) /
-                (s - e2 * a * Math.pow(Math.cos(theta), 3))) * Constants.RTOD);
     }
 
     /**
@@ -183,23 +154,24 @@ public final class GeoUtils {
      * @param geoPos The geodetic coordinate of the given pixel.
      */
     public static void xyz2geoWGS84(final double[] xyz, final GeoPos geoPos) {
+        xyz2geo(xyz, geoPos, WGS84.a, WGS84.b, WGS84.e2, WGS84.ep2);
+    }
 
+    private static void xyz2geo(final double[] xyz, final GeoPos geoPos,
+                                final double a, final double b, final double e2, final double ep2) {
         final double x = xyz[0];
         final double y = xyz[1];
         final double z = xyz[2];
         final double s = Math.sqrt(x * x + y * y);
-        final double theta = Math.atan(z * WGS84.a / (s * WGS84.b));
+        final double theta = Math.atan2(z * a, s * b);
+        final double sinTheta = Math.sin(theta);
+        final double cosTheta = Math.cos(theta);
 
-        geoPos.lon = (float) (Math.atan(y / x) * Constants.RTOD);
-
-        if (geoPos.lon < 0.0 && y >= 0.0) {
-            geoPos.lon += 180.0;
-        } else if (geoPos.lon > 0.0 && y < 0.0) {
-            geoPos.lon -= 180.0;
-        }
-
-        geoPos.lat = (float) (Math.atan((z + WGS84.ep2 * WGS84.b * Math.pow(Math.sin(theta), 3)) /
-                (s - WGS84.e2 * WGS84.a * Math.pow(Math.cos(theta), 3))) * Constants.RTOD);
+        // atan2 gives the right quadrant everywhere (lon 180 for x < 0, y = 0; lon 0 on the polar axis)
+        geoPos.lon = Math.atan2(y, x) * Constants.RTOD;
+        final double lat = Math.atan2(z + ep2 * b * sinTheta * sinTheta * sinTheta,
+                                      s - e2 * a * cosTheta * cosTheta * cosTheta) * Constants.RTOD;
+        geoPos.lat = Math.max(-90.0, Math.min(90.0, lat));
     }
 
     /**
@@ -211,7 +183,6 @@ public final class GeoUtils {
      * <li>Longitude: angle in XY-plane measured from +X-axis towards +Y-axis.</li>
      * </ul>
      * <p>
-     * Note: Apache's Math used in implementation.
      *
      * @param latitude  The latitude of a given pixel (in degree).
      * @param longitude The longitude of the given pixel (in degree).
@@ -245,7 +216,6 @@ public final class GeoUtils {
      * coordinates. GeoPos fields are declared as floats and can introduced numerical errors, especially in radius/height.
      *
      * <p>
-     * Note: Apache's Math used in implementation.
      *
      *
      * @param xyz          Array of x, y, and z coordinates.
@@ -322,88 +292,76 @@ public final class GeoUtils {
         xyz[2] = X.get(2, 0);
     }
 
+    /** WGS84 flattening */
+    private static final double WGS84_F = (WGS84.a - WGS84.b) / WGS84.a;
+    private static final double VINCENTY_EPS = 1e-12;
+    private static final int VINCENTY_MAX_ITER = 200;
+
     /**
-     *  Given starting point, initial heading and distance in meters,
-     *  calculate destination point and heading from destination to starting point
+     * Vincenty's direct solution on the WGS84 ellipsoid: given a starting point, an initial heading and a distance,
+     * computes the destination point and the heading from the destination back to the starting point.
      *
-     * @param pos1 lat lon position
-     * @param dist distance in m
-     * @param head1 azimuth in degree measured in the diretion North east south west
-     * @return lat lon and heading
+     * @param pos1  lat lon position
+     * @param dist  distance in m
+     * @param head1 azimuth in degree measured in the direction North east south west
+     * @return lat, lon (in -180..180) and heading from the destination back to pos1 (0..360)
      */
     public static LatLonHeading vincenty_direct(final GeoPos pos1, final double dist, final double head1) {
+        final double a = WGS84.a;
+        final double b = WGS84.b;
+        final double f = WGS84_F;
+
+        final double alpha1 = head1 * Constants.DTOR;
+        final double sinAlpha1 = Math.sin(alpha1);
+        final double cosAlpha1 = Math.cos(alpha1);
+
+        final double tanU1 = (1 - f) * Math.tan(pos1.lat * Constants.DTOR);
+        final double cosU1 = 1 / Math.sqrt(1 + tanU1 * tanU1);
+        final double sinU1 = tanU1 * cosU1;
+        final double sigma1 = Math.atan2(tanU1, cosAlpha1);
+        final double sinAlpha = cosU1 * sinAlpha1;
+        final double cosSqAlpha = 1 - sinAlpha * sinAlpha;
+        final double uSq = cosSqAlpha * (a * a - b * b) / (b * b);
+        final double A = 1 + uSq / 16384 * (4096 + uSq * (-768 + uSq * (320 - 175 * uSq)));
+        final double B = uSq / 1024 * (256 + uSq * (-128 + uSq * (74 - 47 * uSq)));
+
+        double sigma = dist / (b * A);
+        double sigmaP;
+        double sinSigma, cosSigma, cos2SigmaM;
+        int iter = 0;
+        do {
+            cos2SigmaM = Math.cos(2 * sigma1 + sigma);
+            sinSigma = Math.sin(sigma);
+            cosSigma = Math.cos(sigma);
+            final double deltaSigma = B * sinSigma * (cos2SigmaM + B / 4 * (cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM)
+                    - B / 6 * cos2SigmaM * (-3 + 4 * sinSigma * sinSigma) * (-3 + 4 * cos2SigmaM * cos2SigmaM)));
+            sigmaP = sigma;
+            sigma = dist / (b * A) + deltaSigma;
+        } while (Math.abs(sigma - sigmaP) > VINCENTY_EPS && ++iter < VINCENTY_MAX_ITER);
+        cos2SigmaM = Math.cos(2 * sigma1 + sigma);
+        sinSigma = Math.sin(sigma);
+        cosSigma = Math.cos(sigma);
+
+        final double tmp = sinU1 * sinSigma - cosU1 * cosSigma * cosAlpha1;
+        final double lat2 = Math.atan2(sinU1 * cosSigma + cosU1 * sinSigma * cosAlpha1,
+                                       (1 - f) * Math.sqrt(sinAlpha * sinAlpha + tmp * tmp));
+        final double lambda = Math.atan2(sinSigma * sinAlpha1, cosU1 * cosSigma - sinU1 * sinSigma * cosAlpha1);
+        final double C = f / 16 * cosSqAlpha * (4 + f * (4 - 3 * cosSqAlpha));
+        final double L = lambda - (1 - C) * f * sinAlpha
+                * (sigma + C * sinSigma * (cos2SigmaM + C * cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM)));
+        final double alpha2 = Math.atan2(sinAlpha, -tmp); // final heading at the destination
 
         final LatLonHeading pos2 = new LatLonHeading();
-        double lat1 = pos1.lat;
-        double lon1 = pos1.lon;
-
-        lat1 *= Constants.DTOR;
-        lon1 *= Constants.DTOR;
-        final double FAZ = head1 * Constants.DTOR;
-
-        // Model WGS84:
-        //    F=1/298.25722210;	// flatteing
-        final double F = 0.0;  // defF
-
-        // equatorial radius
-        final double R = 1.0 - F;
-        double TU = R * Math.tan(lat1);
-        final double SF = Math.sin(FAZ);
-        final double CF = Math.cos(FAZ);
-        double BAZ = 0.0;
-        if (CF != 0.0)
-            BAZ = Math.atan2(TU, CF) * 2.0;
-        final double CU = 1.0 / Math.sqrt(TU * TU + 1.0);
-        final double SU = TU * CU;
-        final double SA = CU * SF;
-        final double C2A = -SA * SA + 1.0;
-        double X = Math.sqrt((1.0 / R / R - 1.0) * C2A + 1.0) + 1.0;
-        X = (X - 2.0) / X;
-        double C = 1.0 - X;
-        C = (X * X / 4.0 + 1) / C;
-        double D = (0.375 * X * X - 1.0) * X;
-        TU = dist / R / WGS84.a / C;
-        double Y = TU;
-
-        double SY, CY, CZ, E;
-        do {
-            SY = Math.sin(Y);
-            CY = Math.cos(Y);
-            CZ = Math.cos(BAZ + Y);
-            E = CZ * CZ * 2.0 - 1.0;
-            C = Y;
-            X = E * CY;
-            Y = E + E - 1.0;
-            Y = (((SY * SY * 4.0 - 3.0) * Y * CZ * D / 6.0 + X) * D / 4.0 - CZ) * SY * D + TU;
-        } while (Math.abs(Y - C) > EPS);
-
-        BAZ = CU * CY * CF - SU * SY;
-        C = R * Math.sqrt(SA * SA + BAZ * BAZ);
-        D = SU * CY + CU * SY * CF;
-        pos2.lat = Math.atan2(D, C);
-        C = CU * CY - SU * SY * CF;
-        X = Math.atan2(SY * SF, C);
-        C = ((-3.0 * C2A + 4.0) * F + 4.0) * C2A * F / 16.0;
-        D = ((E * CY * C + CZ) * SY * C + Y) * SA;
-        pos2.lon = lon1 + X - (1.0 - C) * D * F;
-        BAZ = Math.atan2(SA, BAZ) + Constants.PI;
-
-        pos2.lon *= Constants.RTOD;
-        pos2.lat *= Constants.RTOD;
-        pos2.heading = BAZ * Constants.RTOD;
-
-        while (pos2.heading < 0) {
-            pos2.heading += 360;
-        }
-
+        pos2.lat = lat2 * Constants.RTOD;
+        pos2.lon = normalizeLongitude(pos1.lon + L * Constants.RTOD);
+        pos2.heading = normalizeHeading(alpha2 * Constants.RTOD + 180.0);
         return pos2;
     }
 
     /**
-     * Given starting and end points
-     * calculate distance in meters and initial headings from start to
-     * end (return variable head1),
-     * and from end to start point (return variable head2)
+     * Vincenty's inverse solution on the WGS84 ellipsoid: distance between two points and the headings from start to
+     * end (head1) and from end to start (head2). Coincident points give distance 0 and headings 0. For nearly antipodal
+     * points, where the iteration may not converge, the last iterate is used.
      *
      * @param pos1 first position
      * @param pos2 second position
@@ -415,82 +373,69 @@ public final class GeoUtils {
      * 			from (lon2,lat2) to (lon1, lat1)
      */
     public static DistanceHeading vincenty_inverse(final GeoPos pos1, final GeoPos pos2) {
-
+        final double a = WGS84.a;
+        final double b = WGS84.b;
+        final double f = WGS84_F;
         final DistanceHeading output = new DistanceHeading();
-        double lat1 = pos1.lat;
-        double lon1 = pos1.lon;
-        double lat2 = pos2.lat;
-        double lon2 = pos2.lon;
 
-        if ((Math.abs(lon1 - lon2) < EPS5) && (Math.abs(lat1 - lat2) < EPS5)) {
-            output.distance = 0;
-            output.heading1 = -1;
-            output.heading2 = -1;
-            return output;
-        }
+        final double L = (pos2.lon - pos1.lon) * Constants.DTOR;
+        final double tanU1 = (1 - f) * Math.tan(pos1.lat * Constants.DTOR);
+        final double cosU1 = 1 / Math.sqrt(1 + tanU1 * tanU1);
+        final double sinU1 = tanU1 * cosU1;
+        final double tanU2 = (1 - f) * Math.tan(pos2.lat * Constants.DTOR);
+        final double cosU2 = 1 / Math.sqrt(1 + tanU2 * tanU2);
+        final double sinU2 = tanU2 * cosU2;
 
-        lat1 *= Constants.DTOR;
-        lat2 *= Constants.DTOR;
-        lon1 *= Constants.DTOR;
-        lon2 *= Constants.DTOR;
-
-        // Model WGS84:
-        //    F=1/298.25722210;	// flattening
-        final double F = 0.0; //defF;
-
-        final double R = 1 - F;
-        double TU1 = R * Math.tan(lat1);
-        double TU2 = R * Math.tan(lat2);
-        final double CU1 = 1.0 / Math.sqrt(TU1 * TU1 + 1.0);
-        final double SU1 = CU1 * TU1;
-        final double CU2 = 1.0 / Math.sqrt(TU2 * TU2 + 1.0);
-        double S = CU1 * CU2;
-        double BAZ = S * TU2;
-        double FAZ = BAZ * TU1;
-        double X = lon2 - lon1;
-
-        double SX, CX, SY, CY, Y, SA, C2A, CZ, E, C, D;
+        double lambda = L;
+        double lambdaP;
+        double sinLambda, cosLambda, sinSigma, cosSigma, sigma, cosSqAlpha, cos2SigmaM;
+        int iter = 0;
         do {
-            SX = Math.sin(X);
-            CX = Math.cos(X);
-            TU1 = CU2 * SX;
-            TU2 = BAZ - SU1 * CU2 * CX;
-            SY = Math.sqrt(TU1 * TU1 + TU2 * TU2);
-            CY = S * CX + FAZ;
-            Y = Math.atan2(SY, CY);
-            SA = S * SX / SY;
-            C2A = -SA * SA + 1.;
-            CZ = FAZ + FAZ;
-            if (C2A > 0.)
-                CZ = -CZ / C2A + CY;
-            E = CZ * CZ * 2. - 1.;
-            C = ((-3. * C2A + 4.) * F + 4.) * C2A * F / 16.;
-            D = X;
-            X = ((E * CY * C + CZ) * SY * C + Y) * SA;
-            X = (1. - C) * X * F + lon2 - lon1;
-        } while (Math.abs(D - X) > (0.01));
+            sinLambda = Math.sin(lambda);
+            cosLambda = Math.cos(lambda);
+            final double t1 = cosU2 * sinLambda;
+            final double t2 = cosU1 * sinU2 - sinU1 * cosU2 * cosLambda;
+            final double sinSqSigma = t1 * t1 + t2 * t2;
+            if (sinSqSigma == 0) {
+                return output; // coincident points: distance 0, headings 0
+            }
+            sinSigma = Math.sqrt(sinSqSigma);
+            cosSigma = sinU1 * sinU2 + cosU1 * cosU2 * cosLambda;
+            sigma = Math.atan2(sinSigma, cosSigma);
+            final double sinAlpha = cosU1 * cosU2 * sinLambda / sinSigma;
+            cosSqAlpha = 1 - sinAlpha * sinAlpha;
+            cos2SigmaM = cosSqAlpha != 0 ? cosSigma - 2 * sinU1 * sinU2 / cosSqAlpha : 0; // equatorial line
+            final double C = f / 16 * cosSqAlpha * (4 + f * (4 - 3 * cosSqAlpha));
+            lambdaP = lambda;
+            lambda = L + (1 - C) * f * sinAlpha
+                    * (sigma + C * sinSigma * (cos2SigmaM + C * cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM)));
+        } while (Math.abs(lambda - lambdaP) > VINCENTY_EPS && ++iter < VINCENTY_MAX_ITER);
 
-        FAZ = Math.atan2(TU1, TU2);
-        BAZ = Math.atan2(CU1 * SX, BAZ * CX - SU1 * CU2) + Constants.PI;
-        X = Math.sqrt((1. / R / R - 1.) * C2A + 1.) + 1.;
-        X = (X - 2.) / X;
-        C = 1. - X;
-        C = (X * X / 4. + 1.) / C;
-        D = (0.375 * X * X - 1.) * X;
-        X = E * CY;
-        S = 1. - E - E;
-        S = ((((SY * SY * 4. - 3.) * S * CZ * D / 6. - X) * D / 4. + CZ) * SY * D + Y) * C * WGS84.a * R;
+        final double uSq = cosSqAlpha * (a * a - b * b) / (b * b);
+        final double A = 1 + uSq / 16384 * (4096 + uSq * (-768 + uSq * (320 - 175 * uSq)));
+        final double B = uSq / 1024 * (256 + uSq * (-128 + uSq * (74 - 47 * uSq)));
+        final double deltaSigma = B * sinSigma * (cos2SigmaM + B / 4 * (cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM)
+                - B / 6 * cos2SigmaM * (-3 + 4 * sinSigma * sinSigma) * (-3 + 4 * cos2SigmaM * cos2SigmaM)));
 
-        output.distance = S;
-        output.heading1 = FAZ * Constants.RTOD;
-        output.heading2 = BAZ * Constants.RTOD;
-
-        while (output.heading1 < 0)
-            output.heading1 += 360;
-        while (output.heading2 < 0)
-            output.heading2 += 360;
-
+        output.distance = b * A * (sigma - deltaSigma);
+        final double alpha1 = Math.atan2(cosU2 * sinLambda, cosU1 * sinU2 - sinU1 * cosU2 * cosLambda);
+        final double alpha2 = Math.atan2(cosU1 * sinLambda, -sinU1 * cosU2 + cosU1 * sinU2 * cosLambda);
+        output.heading1 = normalizeHeading(alpha1 * Constants.RTOD);
+        output.heading2 = normalizeHeading(alpha2 * Constants.RTOD + 180.0);
         return output;
+    }
+
+    private static double normalizeHeading(final double deg) {
+        final double h = deg % 360.0;
+        return h < 0 ? h + 360.0 : h;
+    }
+
+    private static double normalizeLongitude(final double deg) {
+        double lon = (deg + 180.0) % 360.0;
+        if (lon < 0) {
+            lon += 360.0;
+        }
+        return lon - 180.0;
     }
 
     public static class LatLonHeading {
