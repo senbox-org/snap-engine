@@ -102,10 +102,19 @@ public final class OperatorUtils {
         return sourceProduct.getTiePointGrid(TPG_LONGITUDE);
     }
 
+    /**
+     * @return the polarisations of the product's bands; bands whose names hold several polarisations (e.g. a ratio
+     * band "Sigma0_VH_div_Sigma0_VV") are skipped
+     */
     public static String[] getPolarisations(final Product product) {
         final Set<String> polarisationSet = new HashSet<>();
         for(Band band : product.getBands()) {
-            String pol = OperatorUtils.getPolarizationFromBandName(band.getName());
+            final String pol;
+            try {
+                pol = OperatorUtils.getPolarizationFromBandName(band.getName());
+            } catch (OperatorException e) {
+                continue; // derived band combining polarisations
+            }
             if(pol != null) {
                 polarisationSet.add(pol);
             }
@@ -130,7 +139,7 @@ public final class OperatorUtils {
         // where the last one will return an exception because it appears to contain
         // multiple polarizations
         String pol = "";
-        final String bandNameLower = bandName.toLowerCase();
+        final String bandNameLower = bandName.toLowerCase(java.util.Locale.ROOT);
         if (bandNameLower.contains("_hh")) {
             pol += "hh";
         }
@@ -144,11 +153,11 @@ public final class OperatorUtils {
             pol += "vh";
         }
 
-        // compact pol
-        if (bandNameLower.contains("_rh")) {
+        // compact pol ("_rh"/"_rv" must not be the start of a longer word such as "_rvi")
+        if (containsToken(bandNameLower, "_rh")) {
             pol += "rh";
         }
-        if (bandNameLower.contains("_rv")) {
+        if (containsToken(bandNameLower, "_rv")) {
             pol += "rv";
         }
         if (bandNameLower.contains("_rch")) {
@@ -164,6 +173,19 @@ public final class OperatorUtils {
             throw new OperatorException("Band name contains multiple polarizations: " + pol);
         }
         return null;
+    }
+
+    /** true if {@code token} occurs in {@code name} and is not directly followed by a letter */
+    private static boolean containsToken(final String name, final String token) {
+        int i = name.indexOf(token);
+        while (i >= 0) {
+            final int end = i + token.length();
+            if (end >= name.length() || !Character.isLetter(name.charAt(end))) {
+                return true;
+            }
+            i = name.indexOf(token, i + 1);
+        }
+        return false;
     }
 
     /**
@@ -660,10 +682,13 @@ public final class OperatorUtils {
 
     /**
      * Compute source image geodetic boundary (minimum/maximum latitude/longitude) from the its corner
-     * latitude/longitude.
+     * latitude/longitude. As for a single product ({@link #computeImageGeoBoundary(Product)}), when the corners span
+     * 180 degrees or more of longitude the products are taken to cross the antimeridian and the longitudes are
+     * returned in 0..360. Corners without a geo-position (NaN) are ignored.
      *
      * @param sourceProducts the list of input products
      * @param scnProp        the output scene properties
+     * @throws OperatorException if a product has no geocoding or no corner has a geo-position
      */
     public static void computeImageGeoBoundary(final Product[] sourceProducts, final SceneProperties scnProp) {
 
@@ -671,9 +696,13 @@ public final class OperatorUtils {
         scnProp.latMax = -90.0f;
         scnProp.lonMin = 180.0f;
         scnProp.lonMax = -180.0f;
+        final List<Double> allLons = new ArrayList<>();
 
         for (final Product srcProd : sourceProducts) {
             final GeoCoding geoCoding = srcProd.getSceneGeoCoding();
+            if (geoCoding == null) {
+                throw new OperatorException("Product " + srcProd.getName() + " does not contain a geocoding");
+            }
             final GeoPos geoPosFirstNear = geoCoding.getGeoPos(new PixelPos(0, 0), null);
             final GeoPos geoPosFirstFar = geoCoding.getGeoPos(new PixelPos(srcProd.getSceneRasterWidth() - 1, 0), null);
             final GeoPos geoPosLastNear = geoCoding.getGeoPos(new PixelPos(0, srcProd.getSceneRasterHeight() - 1), null);
@@ -685,22 +714,30 @@ public final class OperatorUtils {
             scnProp.srcCornerLatitudeMap.put(srcProd, lats);
             scnProp.srcCornerLongitudeMap.put(srcProd, lons);
 
-            for (double lat : lats) {
-                if (lat < scnProp.latMin) {
-                    scnProp.latMin = lat;
+            for (int i = 0; i < 4; i++) {
+                if (Double.isNaN(lats[i]) || Double.isNaN(lons[i])) {
+                    continue;
                 }
-                if (lat > scnProp.latMax) {
-                    scnProp.latMax = lat;
-                }
+                scnProp.latMin = Math.min(scnProp.latMin, lats[i]);
+                scnProp.latMax = Math.max(scnProp.latMax, lats[i]);
+                scnProp.lonMin = Math.min(scnProp.lonMin, lons[i]);
+                scnProp.lonMax = Math.max(scnProp.lonMax, lons[i]);
+                allLons.add(lons[i]);
             }
+        }
 
-            for (double lon : lons) {
-                if (lon < scnProp.lonMin) {
-                    scnProp.lonMin = lon;
-                }
-                if (lon > scnProp.lonMax) {
-                    scnProp.lonMax = lon;
-                }
+        if (allLons.isEmpty()) {
+            throw new OperatorException("None of the product corners has a geo-position");
+        }
+
+        if (scnProp.lonMax - scnProp.lonMin >= 180) {
+            // crossing the antimeridian: use 0..360
+            scnProp.lonMin = 360.0;
+            scnProp.lonMax = 0.0;
+            for (double lon : allLons) {
+                final double lon360 = lon < 0 ? lon + 360 : lon;
+                scnProp.lonMin = Math.min(scnProp.lonMin, lon360);
+                scnProp.lonMax = Math.max(scnProp.lonMax, lon360);
             }
         }
     }

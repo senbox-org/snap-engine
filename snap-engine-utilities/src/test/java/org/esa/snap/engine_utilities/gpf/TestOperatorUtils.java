@@ -165,4 +165,49 @@ public class TestOperatorUtils {
         assertEquals(3217, dim.width);
         assertEquals(6241, dim.height);
     }
+
+    @Test
+    public void testGetPolarisationsSkipsRatioBands() {
+        final Product product = TestUtils.createProduct("GRD", 4, 4);
+        TestUtils.createBand(product, "Sigma0_VH", 4, 4);
+        TestUtils.createBand(product, "Sigma0_VV", 4, 4);
+        TestUtils.createBand(product, "Sigma0_VH_div_Sigma0_VV", 4, 4);   // used to abort with "multiple polarizations"
+        final java.util.Set<String> pols = new java.util.HashSet<>(java.util.Arrays.asList(OperatorUtils.getPolarisations(product)));
+        assertEquals(new java.util.HashSet<>(java.util.Arrays.asList("vh", "vv")), pols);
+    }
+
+    @Test
+    public void testCompactPolTokens() {
+        assertEquals("rh", OperatorUtils.getPolarizationFromBandName("i_RH"));
+        assertEquals("rv", OperatorUtils.getPolarizationFromBandName("Sigma0_RV_db"));
+        assertNull(OperatorUtils.getPolarizationFromBandName("band_rvi"));         // radar vegetation index, not RV
+        assertEquals("vv", OperatorUtils.getPolarizationFromBandName("Sigma0_VV_rvi"));
+    }
+
+    private static Product geographicProduct(final String name, final double westLon) throws Exception {
+        final Product product = new Product(name, "t", 10, 10);
+        product.setSceneGeoCoding(new org.esa.snap.core.datamodel.CrsGeoCoding(
+                org.geotools.referencing.crs.DefaultGeographicCRS.WGS84, 10, 10, westLon, 10.0, 0.1, 0.1));
+        return product;
+    }
+
+    @Test
+    public void testMultiProductBoundaryAcrossTheAntimeridian() throws Exception {
+        final OperatorUtils.SceneProperties scn = new OperatorUtils.SceneProperties();
+        OperatorUtils.computeImageGeoBoundary(new Product[]{geographicProduct("east", 178.9), geographicProduct("west", -179.9)}, scn);
+        assertTrue("about 2 degrees wide, not 358: " + scn.lonMin + ".." + scn.lonMax, scn.lonMax - scn.lonMin < 3);
+        assertEquals(178.9, scn.lonMin, 0.11);
+        assertEquals(180.9, scn.lonMax, 0.11);
+
+        // the ordinary case is unchanged
+        final OperatorUtils.SceneProperties scn2 = new OperatorUtils.SceneProperties();
+        OperatorUtils.computeImageGeoBoundary(new Product[]{geographicProduct("a", 10), geographicProduct("b", 12)}, scn2);
+        assertEquals(10.0, scn2.lonMin, 0.11);
+        assertEquals(12.9, scn2.lonMax, 0.11);   // last pixel at 12.9 (+ half a pixel, depending on the geocoding)
+    }
+
+    @Test(expected = OperatorException.class)
+    public void testMultiProductBoundaryNeedsGeoCoding() {
+        OperatorUtils.computeImageGeoBoundary(new Product[]{new Product("p", "t", 2, 2)}, new OperatorUtils.SceneProperties());
+    }
 }
