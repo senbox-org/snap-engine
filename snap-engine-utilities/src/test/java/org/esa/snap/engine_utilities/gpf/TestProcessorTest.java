@@ -29,8 +29,9 @@ import java.util.TreeSet;
 import static org.junit.Assert.*;
 
 /**
- * The test harness itself: every product in a folder tree is processed with a reader of its own, the subset has the
- * requested size, a source without data is detected, and read products are disposed.
+ * The test harness itself: every product in a folder tree is processed, an unknown format processes nothing, subsets
+ * have the requested size, a source without data is detected, and RecursiveProcessor disposes what it reads.
+ * (Closing a reader after a failed read and disposing the operator are not observable from here.)
  */
 public class TestProcessorTest {
 

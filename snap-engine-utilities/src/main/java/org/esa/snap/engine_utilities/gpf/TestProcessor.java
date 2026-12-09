@@ -114,11 +114,8 @@ public class TestProcessor {
 
         final Product subsetProduct = subsetReader.readProductNodes(sourceProduct, subsetDef);
         subsetProduct.setFileLocation(sourceProduct.getFileLocation());
-        if (subsetProduct.getSceneRasterWidth() != w || subsetProduct.getSceneRasterHeight() != h) {
-            subsetProduct.dispose();
-            throw new IOException("product size mismatch: subset is " + subsetProduct.getSceneRasterWidth() + " x "
-                    + subsetProduct.getSceneRasterHeight() + ", requested " + w + " x " + h);
-        }
+        // (ProductSubsetBuilder always gives the requested w x h here: no region map, no subsampling, and the region
+        // is clamped to the scene above, so no size check is needed)
 
         return subsetProduct;
     }

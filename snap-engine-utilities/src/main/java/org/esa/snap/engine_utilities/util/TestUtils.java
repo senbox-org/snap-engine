@@ -440,7 +440,8 @@ public class TestUtils {
             final float[] trgTiePoints = trgTPG.getTiePoints();
 
             if (!Arrays.equals(trgTiePoints, expectedTiePoints)) {
-                throwErr("TPGs are different in file " + expectedProduct.getFileLocation().getAbsolutePath());
+                throwErr("TPG " + expectedTPG.getName() + " differs from " + (expectedProduct.getFileLocation() != null
+                        ? expectedProduct.getFileLocation().getAbsolutePath() : expectedProduct.getName()));
             }
         }
 

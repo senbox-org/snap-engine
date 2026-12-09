@@ -130,9 +130,10 @@ public final class AbstractMetadataIO {
     }
 
     /**
-     * Files saved from the metadata root nest the original metadata once more
-     * ({@code <Original_Product_Metadata><Original_Product_Metadata>...}); files saved from the abstracted metadata
-     * don't. Returns the element whose content is the original metadata itself, for both layouts.
+     * The original metadata section comes in two layouts in files written by other tools: flat (the section holds the
+     * original metadata) or nested once more ({@code <Original_Product_Metadata><Original_Product_Metadata>...}).
+     * Returns the element whose content is the original metadata itself, for both. ({@link #Save} never writes this
+     * section: it writes the given element and the tie-point grids only.)
      */
     private static Element unwrapOriginalProductMetadata(final Element section) {
         Element only = null;

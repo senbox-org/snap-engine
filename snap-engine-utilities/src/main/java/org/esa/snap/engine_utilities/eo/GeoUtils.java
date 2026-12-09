@@ -362,7 +362,8 @@ public final class GeoUtils {
     /**
      * Vincenty's inverse solution on the WGS84 ellipsoid: distance between two points and the headings from start to
      * end (head1) and from end to start (head2). Coincident points give distance 0 and headings 0. For nearly antipodal
-     * points, where the iteration may not converge, the last iterate is used.
+     * points, where the iteration does not converge, the spherical great circle is used instead: distance within
+     * ~0.12 %, headings only approximate (logged once).
      *
      * @param pos1 first position
      * @param pos2 second position
@@ -414,7 +415,8 @@ public final class GeoUtils {
 
         if (Math.abs(lambda - lambdaP) > VINCENTY_EPS) {
             // nearly antipodal points: Vincenty does not converge and its last iterate can be ~100 km off; the
-            // great circle on the mean sphere is within ~0.1 % there
+            // great circle on the mean sphere is within ~0.12 % in distance there; the headings are only approximate
+            // (azimuths are ill-conditioned next to the antipode: tens of degrees off are possible)
             if (!VINCENTY_FALLBACK_LOGGED.getAndSet(true)) {
                 org.esa.snap.core.util.SystemUtils.LOG.warning("vincenty_inverse did not converge for nearly antipodal"
                         + " points (" + pos1 + ", " + pos2 + "); using the spherical great circle");
