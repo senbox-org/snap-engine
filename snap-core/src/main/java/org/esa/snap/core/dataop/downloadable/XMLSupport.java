@@ -29,6 +29,7 @@ import org.jdom2.output.Format;
 import org.jdom2.output.XMLOutputter;
 import org.xml.sax.SAXException;
 
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
@@ -58,9 +59,42 @@ public final class XMLSupport {
         }
     }
 
+    /**
+     * Creates a DOM builder that does not resolve external entities, external DTDs or external schemas (XXE
+     * protection) and that limits entity expansion. DOCTYPE declarations and entities declared inside the document
+     * itself are still allowed, since some product formats carry them.
+     */
+    static DocumentBuilder newSecureDocumentBuilder() throws ParserConfigurationException {
+        final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        trySetFeature(factory, "http://xml.org/sax/features/external-general-entities", false);
+        trySetFeature(factory, "http://xml.org/sax/features/external-parameter-entities", false);
+        trySetFeature(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        trySetAttribute(factory, XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        trySetAttribute(factory, XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        factory.setXIncludeAware(false);
+        return factory.newDocumentBuilder();
+    }
+
+    private static void trySetFeature(final DocumentBuilderFactory factory, final String feature, final boolean value) {
+        try {
+            factory.setFeature(feature, value);
+        } catch (ParserConfigurationException e) {
+            SystemUtils.LOG.fine("XML parser does not support " + feature);
+        }
+    }
+
+    private static void trySetAttribute(final DocumentBuilderFactory factory, final String name, final Object value) {
+        try {
+            factory.setAttribute(name, value);
+        } catch (IllegalArgumentException e) {
+            SystemUtils.LOG.fine("XML parser does not support " + name);
+        }
+    }
+
     public static Document LoadXML(final InputStream inputStream) throws IOException {
         try {
-            final DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
+            final DocumentBuilder builder = newSecureDocumentBuilder();
             final org.w3c.dom.Document w3cDocument = builder.parse(inputStream);
 
             final DOMBuilder domBuilder = new DOMBuilder();
@@ -87,7 +121,7 @@ public final class XMLSupport {
         try {
             // handle spaces in the path
             final String path = filePath.replaceAll(" ", "%20");
-            final DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
+            final DocumentBuilder builder = newSecureDocumentBuilder();
             final org.w3c.dom.Document w3cDocument = builder.parse(path);
 
             final DOMBuilder domBuilder = new DOMBuilder();
