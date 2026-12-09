@@ -169,4 +169,55 @@ P1 2 d, P2 2-3 d, P3 4-5 d, P4 4 d, P5 2-3 d, P6 3 d, P7 3 d → **about 4 weeks
 
 ## §9 Implementation notes
 
-(Dated entries go here as work proceeds: deviations from this plan, re-baselined tests, hosts left on http, known limitations.)
+### 2026-12-09: first pass (branch `engine-utilities-fixes`; microwave-toolbox branch of the same name)
+
+**Order changes**
+- P4a (VirtualDirTgz), P4b (inner tar, routing), P4e (ZipUtils), P4h (PathUtils) and P4i (FileHelper) were done together with P2a-c. They touch the same code as the containment fix.
+- P6l (ReaderUtils minors) went in with P3h.
+
+**Deviations from the plan**
+- **P1c:** the all-no-data check counts only NaN and the band's declared no-data value. Zero is data, because a log ratio of identical images is legitimately all zero (`TestChangeDetectionOp`). `TestProcessor` skips the check when the source subset itself holds no data, as with a fixed 100×100 subset in the zero border of an S1 GRD or ASAR WSM scene.
+- **P3c:** `getGeoPos(PixelPos)` treats the position as a pixel index (floor) everywhere and returns the pixel-centre value. That is what its callers pass, and the cached path already did it.
+- **P3j:** genuinely fractional label values keep the old 10-step binning, so continuous attributes still group. Integer-valued doubles are labels of their own.
+- **P3l:** a Sentinel-1 product without annotation metadata is still treated as "not a burst product", because there is no evidence either way. It is now logged.
+- **P3m:** `getPolarizationFromBandName` keeps throwing for names that hold several polarisations; that is a documented and tested contract. `getPolarisations` skips those bands instead.
+- **P3n:** the multi-product boundary returns 0..360 longitudes across the antimeridian, the same convention as the single-product version. MosaicOp across the antimeridian has not been checked end to end with real data.
+- **P4b:** names inside a tar inside a zip are listed relative to the tar, as before. The planned tar-path prefix could break reader pattern matching.
+- **P4c:** the Deimos truncated-name fuzzy match is kept; a comment says those products need it.
+- **P4d:**
+  - `VirtualZipPath` still opens a zip filesystem per call; a long-lived one would keep the file locked on Windows until close.
+  - `buildPath` on a closed filesystem is kept. Its only caller (the S2 `VirtualPath`) does pure path manipulation, which works on a closed filesystem.
+- **P4f:** the public `getRemoteHttpFile` keeps returning null on failure, because the EGM96/EGM2008 loaders and others rely on it. The internal download path propagates errors.
+- **P5h:** the 99999 `NO_METADATA` marker is unchanged and documented.
+- **P6a:** a missing key in `Settings.getPath` gives "" plus a one-time warning, not an exception. The PRARE orbit code reads two FTP keys that `snap.auxdata.properties` never set; microwave-toolbox now skips that FTP fallback when its key is empty.
+- **P6g:** a band without unit is still labelled amplitude in `addSelectedBands`, to avoid changing operators that rely on it.
+- **P6j:** `lagrangeWeight` extrapolates with the same polynomial instead of throwing.
+
+**Output changes (D4) and re-baselined tests**
+- `GeoUtilsTest.testXyz2Geo*` asserted float-truncated values. It is now a double-precision round trip.
+- microwave-toolbox `TestUmbraSICDNativeProductReaderSynthetic.reversedColumnGeoCodingIsMirroredInY` encoded the old tie-point overshoot ([0.5, H+0.5], mirror H+1-y). With P3h the mirror is H-y.
+- microwave-toolbox calibrators copied abs_phase bands because Unit reported them as PHASE. Now that Unit returns ABS_PHASE, they explicitly pass ABS_PHASE through too.
+- **Intensity data type:** `addSelectedBands` now makes intensity bands of int8/int16 complex data FLOAT32 (INT32 overflowed).
+
+**Hosts and data**
+- Every step.esa.int auxdata URL answered on https (checked 2026-12-08). The FTP hosts `xftp.jrc.it` and `dutlru2.lr.tudelft.nl` are unchanged.
+- TestSentinel1ProductReader fails in this environment because two WV test products (`S1/OCN/*.SAFE.zip`) are not in the local test data. This is unrelated to these changes.
+
+**Phase 7 (performance): assessed and deferred, with reasons**
+- **Already done in other phases:**
+  - `ZipFile` is closed after every reader probe.
+  - The `ZipUtils.isValid` check reads only the central directory.
+  - The reader-probe cache works across plug-ins.
+  - `patchMissingMetadata` runs once, not per call.
+  - The TGZ entry index is built once.
+- **P7a (TGZ on-demand extraction):** a compressed tar has no random access. The first `getFile` still extracts everything; later lookups are free. Extracting per entry would rescan the stream per file. Deferred.
+- **P7b (probe via the central directory):** a zip filesystem walk costs about the same as `ZipFile` once opened, and the walk's directory-pruning semantics differ. The real cost is the remote VFS download in `FileUtils.getCachedFile`, which lives in snap-core. Deferred.
+- **P7c:** see P4d.
+- **P7d:** the interpolator's 3-element weight arrays don't escape and the JIT removes them; the review itself rated this negligible. `LocalGeometry` allocations are small.
+- **P7e:** deferred until a profile shows `isSecondaryBand` in initialize.
+
+**Known limitations, left as they are**
+- The symbolic-link test of `ResourceUtils.deleteFile` is skipped on Windows accounts that may not create links.
+- `CrsGeoCoding` refuses images that extend past the projection domain, so the interpolator's NaN-island case is not reachable through it. No test was added.
+- optical-toolbox has its own copies of `VirtualDirEx`, `VirtualDirTgz`, `BaseProductReaderPlugIn` and `ProductContentEnforcer` (eu.esa.opt.*) with the same Tar Slip, inner-tar cleaner and locale bugs. They are not changed here.
+- `QuicklookGenerator.java:266` (snap-core) still calls `FastMath.sin`.
