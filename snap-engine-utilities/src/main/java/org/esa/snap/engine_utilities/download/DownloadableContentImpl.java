@@ -51,8 +51,8 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
     private static final int CONNECT_TIMEOUT_MS = 30000;
     private static final int READ_TIMEOUT_MS = 60000;
     private static final int MAX_REDIRECTS = 5;
-    /** after a transient download failure, wait this long before trying the same file again */
-    private static final long RETRY_DELAY_MS = 60_000;
+    /** after a failed attempt (download error, unusable archive, unreadable file), wait this long before trying again */
+    static final long RETRY_DELAY_MS = 60_000;
 
     /** serialises access to the version files of one folder (shared by every instance using that folder) */
     private static final Map<String, Object> FOLDER_LOCKS = new ConcurrentHashMap<>();
@@ -62,13 +62,14 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
     private boolean localFileExists = false;
     private boolean remoteFileExists = true;
     private boolean errorInLocalFile = false;
-    private DownloadableFile contentFile = null;
+    private volatile DownloadableFile contentFile = null;
     private FtpDownloader ftp = null;
     private Map<String, Long> fileSizeMap = null;
     private boolean unrecoverableError = false;
     /** this instance downloaded the archive, so it may delete it when it turns out to be unreadable */
     private boolean downloadedArchive = false;
-    private long lastTransientFailure = 0;
+    /** time of the last attempt that ended without a content file; 0 = none */
+    private long lastFailedAttempt = 0;
 
     private final URL remoteURL;
 
@@ -122,9 +123,6 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
             throw new IOException("DownloadableContent: Remote archive url not set");
         }
         if (remoteURL.getProtocol().contains("http")) {
-            if (System.currentTimeMillis() - lastTransientFailure < RETRY_DELAY_MS) {
-                return false; // failed a moment ago: don't hammer the server once per tile
-            }
             try {
                 boolean newVersionAvailable = checkForNewRemoteHttpFile(remoteURL, localZipFile);
                 if(newVersionAvailable) {
@@ -135,14 +133,13 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
                     saveNewVersion(localZipFile);
                     return true;
                 }
-            } catch (FileNotFoundException e) {
+            } catch (RemoteNotFoundException e) {
                 SystemUtils.LOG.warning("Not found: " + remoteURL + localZipFile.getName());
                 remoteFileExists = false;
                 return false;
             } catch (Exception e) {
-                // network trouble, server error, ...: try again later, not never
+                // network trouble, server error, a local I/O error, ...: try again later (see findFile), not never
                 SystemUtils.LOG.warning("http error:" + e.getMessage() + " on " + remoteURL.toString() + localZipFile.getName());
-                lastTransientFailure = System.currentTimeMillis();
                 return false;
             }
         } else {
@@ -165,6 +162,8 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
     private boolean checkForNewRemoteHttpFileLocked(final URL remoteURL, final File localZipFile) throws IOException {
 
         final File remoteVersionFile = new File(localZipFile.getParent(), "remote_"+versionFileName);
+        // a copy left over from an interrupted run must not be taken for the current remote version
+        Files.deleteIfExists(remoteVersionFile.toPath());
         try {
             downloadFile(new URL(remoteURL.toString() + remoteVersionFile.getName()), remoteVersionFile);
         } catch (Exception e) {
@@ -173,27 +172,30 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
         }
 
         boolean newVersion = true;
-        if(remoteVersionFile.exists()) {
-            final PropertyMap remoteVersionMap = new DefaultPropertyMap();
-            remoteVersionMap.load(remoteVersionFile.toPath());
-
-            remoteVersion = remoteVersionMap.getPropertyInt(localZipFile.getName());
-
-            final File localVersionFile = new File(localZipFile.getParent(), versionFileName);
-            if(localVersionFile.exists()) {
-
-                final PropertyMap localVersionMap = new DefaultPropertyMap();
-                localVersionMap.load(localVersionFile.toPath());
-
-                int localVersion = localVersionMap.getPropertyInt(localZipFile.getName());
-
-                // the recorded version only counts while the archive is still there (it may have been discarded as
-                // unreadable, renamed to *.corrupt or deleted by the user)
-                if(remoteVersion != 0 && localVersion != 0 && remoteVersion == localVersion && localZipFile.isFile()) {
-                    newVersion = false;
+        try {
+            if(remoteVersionFile.exists()) {
+                final PropertyMap remoteVersionMap = new DefaultPropertyMap();
+                remoteVersionMap.load(remoteVersionFile.toPath());
+    
+                remoteVersion = remoteVersionMap.getPropertyInt(localZipFile.getName());
+    
+                final File localVersionFile = new File(localZipFile.getParent(), versionFileName);
+                if(localVersionFile.exists()) {
+    
+                    final PropertyMap localVersionMap = new DefaultPropertyMap();
+                    localVersionMap.load(localVersionFile.toPath());
+    
+                    int localVersion = localVersionMap.getPropertyInt(localZipFile.getName());
+    
+                    // the recorded version only counts while the archive is still there (it may have been discarded as
+                    // unreadable, renamed to *.corrupt or deleted by the user)
+                    if(remoteVersion != 0 && localVersion != 0 && remoteVersion == localVersion && localZipFile.isFile()) {
+                        newVersion = false;
+                    }
                 }
             }
-            remoteVersionFile.delete();
+        } finally {
+            Files.deleteIfExists(remoteVersionFile.toPath());
         }
 
         return newVersion;
@@ -220,8 +222,13 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
     }
 
     private synchronized void findFile() throws IOException {
+        if (contentFile != null) return;
+        if (lastFailedAttempt != 0 && System.currentTimeMillis() - lastFailedAttempt < RETRY_DELAY_MS) {
+            // failed a moment ago (download error, unusable archive, unreadable file): don't download or probe again
+            // for every tile or pixel that asks
+            return;
+        }
         try {
-            if (contentFile != null) return;
 
             if (!localFileExists && !errorInLocalFile) {
                 localFileExists = findLocalFile();
@@ -241,12 +248,14 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
                 }
                 localFileExists = false;
                 errorInLocalFile = true;
+                lastFailedAttempt = System.currentTimeMillis();
             }
         } catch (Exception e) {
             SystemUtils.LOG.warning(e.getMessage());
             contentFile = null;
             localFileExists = false;
             errorInLocalFile = true;
+            lastFailedAttempt = System.currentTimeMillis();
             if (unrecoverableError) {
                 throw new IOException(e);
             }
@@ -356,7 +365,13 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
             }
             if (code >= 300 && code < 400 && http.getHeaderField("Location") != null) {
                 final URL next = new URL(url, http.getHeaderField("Location"));
-                if (url.getProtocol().equals("https") && !next.getProtocol().equals("https")) {
+                final String scheme = next.getProtocol().toLowerCase(java.util.Locale.ROOT);
+                // never to file:, jar:, ftp:, ... (a file://host/share redirect would also make Windows send the
+                // user's credentials to that host), and never from https down to http
+                if (!scheme.equals("http") && !scheme.equals("https")) {
+                    throw new IOException("Refusing redirect to " + next);
+                }
+                if (url.getProtocol().equals("https") && !scheme.equals("https")) {
                     throw new IOException("Refusing redirect from https to " + next);
                 }
                 http.disconnect();
@@ -365,11 +380,31 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
             }
             http.disconnect();
             if (code == HttpURLConnection.HTTP_NOT_FOUND || code == HttpURLConnection.HTTP_GONE) {
-                throw new FileNotFoundException(url + " (HTTP " + code + ")");
+                throw new RemoteNotFoundException(url + " (HTTP " + code + ")");
             }
             throw new IOException(url + ": HTTP " + code);
         }
         throw new IOException("Too many redirects for " + fileUrl);
+    }
+
+    /** the server says the file does not exist (HTTP 404/410), as opposed to a local FileNotFoundException */
+    static final class RemoteNotFoundException extends FileNotFoundException {
+        RemoteNotFoundException(final String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * The cache folder for the content extracted from the archives of one local folder: named after the folder and a
+     * hash of its full path, so two datasets with equally named folders and tiles don't share extracted files.
+     */
+    static File cacheFolderFor(final File localFile) {
+        final File parent = localFile.getAbsoluteFile().getParentFile();
+        if (parent == null) {
+            return new File(SystemUtils.getCacheDir(), "content");
+        }
+        return new File(SystemUtils.getCacheDir(),
+                parent.getName() + '-' + Integer.toHexString(parent.getPath().hashCode()));
     }
 
     private static void moveIntoPlace(final File partFile, final File outputFile) throws IOException {
@@ -437,10 +472,11 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
         final String ext = FileUtils.getExtension(dataFile.getName());
         if (".zip".equalsIgnoreCase(ext)) {
             final String baseName = localFile.getName();
-            final File parent = localFile.getAbsoluteFile().getParentFile();
-            final File cacheFolder = new File(SystemUtils.getCacheDir(), parent != null ? parent.getName() : "content");
+            final File cacheFolder = cacheFolderFor(localFile);
             final File newFile = new File(cacheFolder, baseName);
-            if (newFile.isFile() && newFile.length() > 0)
+            // reuse an earlier extraction only if it is not older than the archive (a new version may have been
+            // downloaded since)
+            if (newFile.isFile() && newFile.length() > 0 && newFile.lastModified() >= dataFile.lastModified())
                 return newFile;
 
             final ZipFile zipFile;
