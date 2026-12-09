@@ -25,6 +25,7 @@ import org.esa.snap.core.dataop.downloadable.XMLSupport;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
 import org.esa.snap.engine_utilities.datamodel.AbstractMetadata;
+import org.esa.snap.engine_utilities.gpf.OperatorUtils;
 import org.esa.snap.engine_utilities.gpf.ReaderUtils;
 import org.jdom2.Attribute;
 import org.jdom2.Document;
@@ -83,7 +84,7 @@ public final class AbstractMetadataIO {
             root.addContent(AbstractedMetadataElem);
             XMLSupport.metadataElementToDOMElement(metadataElem, AbstractedMetadataElem);
         }
-        if (product.getTiePointGrids().length > 0) {
+        if (product != null && product.getTiePointGrids().length > 0) {
             final Element tiePointGridsElem = new Element(TPG);
             root.addContent(tiePointGridsElem);
             writeTiePointGrids(product, tiePointGridsElem);
@@ -99,7 +100,7 @@ public final class AbstractMetadataIO {
         try {
             doc = XMLSupport.LoadXML(metadataFile.getAbsolutePath());
         } catch (IOException e) {
-            System.out.println(e.getMessage());
+            SystemUtils.LOG.warning("Unable to load metadata file " + metadataFile + ": " + e.getMessage());
             return false;
         }
 
@@ -108,9 +109,15 @@ public final class AbstractMetadataIO {
         for (Object o : elements) {
             if (o instanceof Element) {
                 final Element elem = (Element) o;
-                if (elem.getName().equals(AbstractMetadata.ABSTRACT_METADATA_ROOT) || elem.getName().equals(AbstractMetadata.ORIGINAL_PRODUCT_METADATA))
+                if (elem.getName().equals(AbstractMetadata.ABSTRACT_METADATA_ROOT))
                     findAbstractedMetadata(elem.getContent(), metadataElem);
-                else if (elem.getName().equals(TPG))
+                else if (elem.getName().equals(AbstractMetadata.ORIGINAL_PRODUCT_METADATA)) {
+                    // its own root: merging it into the abstracted metadata mixed (and overwrote) same-named entries
+                    if (product != null) {
+                        findAbstractedMetadata(elem.getContent(),
+                                               AbstractMetadata.addOriginalProductMetadata(product.getMetadataRoot()));
+                    }
+                } else if (elem.getName().equals(TPG))
                     parseTiePointGrids(product, elem);
             }
         }
@@ -124,7 +131,7 @@ public final class AbstractMetadataIO {
         try {
             doc = XMLSupport.LoadXML(metadataFile.getAbsolutePath());
         } catch (IOException e) {
-            System.out.println(e.getMessage());
+            SystemUtils.LOG.warning("Unable to load metadata file " + metadataFile + ": " + e.getMessage());
             return false;
         }
 
@@ -161,7 +168,20 @@ public final class AbstractMetadataIO {
         }
     }
 
+    /**
+     * Loads one attribute; a value that cannot be read is logged and skipped, so one bad entry does not abort the
+     * whole load.
+     */
     private static void loadAttribute(final Element domElem, final MetadataElement rootElem) {
+        try {
+            loadAttributeOrThrow(domElem, rootElem);
+        } catch (RuntimeException e) {
+            SystemUtils.LOG.warning("Skipping metadata attribute " + domElem.getAttributeValue(NAME) + " = '"
+                                            + domElem.getAttributeValue(VALUE) + "': " + e.getMessage());
+        }
+    }
+
+    private static void loadAttributeOrThrow(final Element domElem, final MetadataElement rootElem) {
 
         final Attribute nameAttrib = domElem.getAttribute(NAME);
         if (nameAttrib == null) return;
@@ -175,33 +195,48 @@ public final class AbstractMetadataIO {
         final Attribute typeAttrib = domElem.getAttribute(TYPE);
         Integer typeFromFile = null;
         if (typeAttrib != null) {
-            typeFromFile = Integer.parseInt(typeAttrib.getValue());
+            try {
+                typeFromFile = Integer.parseInt(typeAttrib.getValue().trim());
+            } catch (NumberFormatException e) {
+                SystemUtils.LOG.warning("Metadata attribute " + name + " has an invalid type '" + typeAttrib.getValue() + "'");
+            }
         }
+        final boolean utcInFile = typeFromFile != null && typeFromFile == ProductData.TYPE_UTC;
+        final String value = valueAttrib.getValue() == null ? "" : valueAttrib.getValue();
 
         MetadataAttribute metaAttrib = rootElem.getAttribute(name);
         if (metaAttrib == null) {
-            if (typeFromFile != null) {
-                metaAttrib = new MetadataAttribute(name, typeFromFile);
-                rootElem.addAttribute(metaAttrib);
-            } else {
+            if (typeFromFile == null) {
                 return;
             }
+            if (utcInFile) {
+                metaAttrib = new MetadataAttribute(name, ProductData.TYPE_UTC);
+            } else if (typeFromFile == ProductData.TYPE_ASCII) {
+                metaAttrib = new MetadataAttribute(name, ProductData.TYPE_ASCII);
+            } else {
+                // arrays are written as comma separated values
+                metaAttrib = new MetadataAttribute(name, typeFromFile, Math.max(1, splitValues(value).length));
+            }
+            rootElem.addAttribute(metaAttrib);
         }
 
-        final int type = metaAttrib.getDataType();
-        if (type == ProductData.TYPE_ASCII) {
-            String valStr = valueAttrib.getValue();
-            if (valStr == null || valStr.isEmpty())
-                valStr = " ";
-            metaAttrib.getData().setElems(valStr);
-        } else if (type == ProductData.TYPE_UTC || typeFromFile == ProductData.TYPE_UTC) {
-            metaAttrib.getData().setElems(AbstractMetadata.parseUTC(valueAttrib.getValue()).getArray());
-        } else if (type == ProductData.TYPE_FLOAT64 || type == ProductData.TYPE_FLOAT32) {
-            metaAttrib.getData().setElemDouble(Double.parseDouble(valueAttrib.getValue()));
-        } else if (type == ProductData.TYPE_INT8 && typeFromFile != null && typeFromFile == ProductData.TYPE_ASCII) {
-            metaAttrib.getData().setElems(valueAttrib.getValue());
+        final ProductData data = metaAttrib.getData();
+        if (data instanceof ProductData.ASCII) {
+            data.setElems(value.isEmpty() ? " " : value);
+        } else if (data instanceof ProductData.UTC || utcInFile) {
+            data.setElems(AbstractMetadata.parseUTC(value).getArray());
+        } else if (metaAttrib.getDataType() == ProductData.TYPE_INT8 && typeFromFile != null
+                && typeFromFile == ProductData.TYPE_ASCII) {
+            data.setElems(value);
         } else {
-            metaAttrib.getData().setElemInt(Integer.parseInt(valueAttrib.getValue()));
+            final String[] values = splitValues(value);
+            if (values.length != data.getNumElems()) {
+                throw new IllegalArgumentException("expected " + data.getNumElems() + " value(s), found " + values.length);
+            }
+            for (int i = 0; i < values.length; i++) {
+                // also accepts "1.0" or values beyond the int range for integer types
+                data.setElemDoubleAt(i, Double.parseDouble(values[i]));
+            }
         }
 
         final Attribute unitAttrib = domElem.getAttribute("unit");
@@ -213,7 +248,23 @@ public final class AbstractMetadataIO {
             metaAttrib.setUnit(unitAttrib.getValue());
     }
 
+    private static String[] splitValues(final String value) {
+        final String v = value.trim();
+        if (v.isEmpty()) {
+            return new String[0];
+        }
+        final String[] parts = v.split(",");
+        for (int i = 0; i < parts.length; i++) {
+            parts[i] = parts[i].trim();
+        }
+        return parts;
+    }
+
     private static void parseTiePointGrids(final Product product, final Element tpgElem) throws IOException {
+        if (product == null) {
+            return;
+        }
+        final List<String> added = new ArrayList<>();
         final List tpgElements = tpgElem.getContent();
         for (Object o : tpgElements) {
             if (!(o instanceof Element)) continue;
@@ -228,6 +279,9 @@ public final class AbstractMetadataIO {
                 if (!(row instanceof Element)) continue;
                 final Element rowElem = (Element) row;
                 final Attribute value = rowElem.getAttribute("value");
+                if (value == null) {
+                    throw new IOException("Metadata for tie-point-grid " + name + " has a row without values");
+                }
 
                 int columns = parseTiePointGirdRow(value.getValue(), valueList);
                 if (columnCount == 0)
@@ -237,22 +291,37 @@ public final class AbstractMetadataIO {
                 ++rowCount;
             }
 
-            addTiePointGrid(product, name, valueList, columnCount, rowCount);
+            if (columnCount < 2 || rowCount < 2) {
+                SystemUtils.LOG.warning("Ignoring tie-point-grid " + name + ": " + columnCount + " x " + rowCount);
+                continue;
+            }
+            if (addTiePointGrid(product, name, valueList, columnCount, rowCount)) {
+                added.add(name);
+            }
         }
 
-        // update GeoCoding
-        setGeoCoding(product);
+        // update GeoCoding, only when this file brought the latitude/longitude grids
+        if (!added.isEmpty()) {
+            setGeoCoding(product, added);
+        }
     }
 
-    private static void setGeoCoding(final Product product) {
-        final TiePointGrid[] grids = product.getTiePointGrids();
-        TiePointGrid latGrid = null;
-        TiePointGrid lonGrid = null;
-        for (TiePointGrid g : grids) {
-            if (g.getName().toLowerCase().contains("lat"))
-                latGrid = g;
-            else if (g.getName().toLowerCase().contains("lon"))
-                lonGrid = g;
+    private static void setGeoCoding(final Product product, final List<String> addedGrids) {
+        TiePointGrid latGrid = product.getTiePointGrid(OperatorUtils.TPG_LATITUDE);
+        TiePointGrid lonGrid = product.getTiePointGrid(OperatorUtils.TPG_LONGITUDE);
+        if (latGrid == null || lonGrid == null) {
+            for (String name : addedGrids) {
+                final String lower = name.toLowerCase();
+                if (latGrid == null && (lower.equals("lat") || lower.startsWith("lat"))) {
+                    latGrid = product.getTiePointGrid(name);
+                } else if (lonGrid == null && (lower.equals("lon") || lower.startsWith("lon"))) {
+                    lonGrid = product.getTiePointGrid(name);
+                }
+            }
+        }
+        if (latGrid == null || lonGrid == null
+                || !(addedGrids.contains(latGrid.getName()) || addedGrids.contains(lonGrid.getName()))) {
+            return;
         }
         if (latGrid != null && lonGrid != null) {
             final TiePointGeoCoding tpGeoCoding = new TiePointGeoCoding(latGrid, lonGrid);
@@ -271,10 +340,10 @@ public final class AbstractMetadataIO {
         return tokenCount;
     }
 
-    private static void addTiePointGrid(final Product product, final String name, final List<Float> valueList,
-                                        final int inputWidth, final int inputHeight) {
+    private static boolean addTiePointGrid(final Product product, final String name, final List<Float> valueList,
+                                           final int inputWidth, final int inputHeight) {
         if (product.getTiePointGrid(name) != null)
-            return;
+            return false;
 
         int gridWidth = inputWidth;
         int gridHeight = inputHeight;
@@ -299,6 +368,7 @@ public final class AbstractMetadataIO {
                                                      subSamplingX, subSamplingY, outPoints);
 
         product.addTiePointGrid(newTPG);
+        return true;
     }
 
     private static void writeTiePointGrids(final Product product, final Element root) {
@@ -389,7 +459,7 @@ public final class AbstractMetadataIO {
             attribute.getData().setElems(value);
             meta.addAttribute(attribute);
         } catch (Exception e) {
-            System.out.println(e.getMessage() + " " + name + " " + value);
+            SystemUtils.LOG.warning("Unable to add metadata attribute " + name + " = '" + value + "': " + e.getMessage());
         }
     }
 }
