@@ -276,3 +276,13 @@ P1 2 d, P2 2-3 d, P3 4-5 d, P4 4 d, P5 2-3 d, P6 3 d, P7 3 d → **about 4 weeks
     - The harness now uses the right reader for each file (P6i); it used to reuse the first file's reader and skip this product.
     - Reader bug outside this module.
     - 2026-12-09: Luis is fixing it in a separate worktree. Not part of this branch.
+    - **2026-12-09, corrected: false alarm.** The 03:32 run took sar-io from a stale `sar-io-15.0.0-SNAPSHOT.jar` in `E:/cache/.m2`, built 2026-11-20. In that jar, line 695 is the old `rangeDist[k]` read (93c3e56f9).
+      - Commit 8a322ad98 (2026-11-25) already fixed sub-region tie-point reads; in the current source, line 695 is a `for` statement.
+      - With `-pl sar-op-sar-processing -am`, `testProcessAllALOS` passes, both alone and as part of the whole `TestRangeDopplerOp` class. Nothing to fix.
+      - Lesson: run downstream modules with `-am` or reinstall microwave jars first. The `.m2` sar-commons jar is also stale: it lacks `S1BistaticCorrection`.
+  - **2026-12-09 re-run, after Luis updated the RS2 and S1 OCN test data:**
+    - TestSentinel1ProductReader: 10 run, 0 failures, 1 skipped.
+    - All rstb-op-polarimetric-tools stack tests pass.
+    - TestClassifcationOp passes.
+    - Still open: Freeman and Yamaguchi only.
+  - **Minor, pre-existing, not changed:** `TestUtils.initAuxData` calls `propFile.toFile()`. That throws `UnsupportedOperationException` when the module base path is inside a jar (zipfs). The trace is printed and setup continues.
