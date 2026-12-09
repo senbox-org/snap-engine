@@ -64,4 +64,106 @@ public class AbstractMetadataTest {
         assertEquals("x.123456", AbstractMetadata.normalizeFraction("x.123456789"));
         assertEquals("x.5", AbstractMetadata.normalizeFraction("x.5Z"));
     }
+
+    private static org.esa.snap.core.datamodel.Product productWithOldMetadata() {
+        final org.esa.snap.core.datamodel.Product product = new org.esa.snap.core.datamodel.Product("p", "t", 4, 4);
+        final org.esa.snap.core.datamodel.MetadataElement abs =
+                new org.esa.snap.core.datamodel.MetadataElement(AbstractMetadata.ABSTRACT_METADATA_ROOT);
+        abs.setAttributeString(AbstractMetadata.abstracted_metadata_version, "5.0");
+        abs.setAttributeString(AbstractMetadata.PRODUCT, "OLD");
+        product.getMetadataRoot().addElement(abs);
+        return product;
+    }
+
+    @Test
+    public void testPatchingKeepsTheModifiedFlagAndRunsOnce() {
+        final org.esa.snap.core.datamodel.Product product = productWithOldMetadata();
+        product.setModified(true);
+        final org.esa.snap.core.datamodel.MetadataElement abs = AbstractMetadata.getAbstractedMetadata(product);
+        assertTrue("unsaved changes must stay unsaved", product.isModified());
+        assertEquals("OLD", abs.getAttributeString(AbstractMetadata.PRODUCT));
+        assertTrue(abs.containsAttribute(AbstractMetadata.range_spacing));
+
+        product.setModified(false);
+        AbstractMetadata.getAbstractedMetadata(product);
+        assertFalse(product.isModified());
+        // patched once: the version is now current
+        assertNotEquals("5.0", abs.getAttributeString(AbstractMetadata.abstracted_metadata_version));
+    }
+
+    @Test
+    public void testPatchedLegacyProductHasTheElements() throws Exception {
+        final org.esa.snap.core.datamodel.MetadataElement abs =
+                AbstractMetadata.getAbstractedMetadata(productWithOldMetadata());
+        assertEquals(0, AbstractMetadata.getDopplerCentroidCoefficients(abs).length);   // used to NPE
+        AbstractMetadata.setOrbitStateVectors(abs, new org.esa.snap.engine_utilities.datamodel.OrbitStateVector[]{
+                new org.esa.snap.engine_utilities.datamodel.OrbitStateVector(new ProductData.UTC(2.0), 1, 2, 3, 4, 5, 6)});
+        assertEquals(1, AbstractMetadata.getOrbitStateVectors(abs).length);
+    }
+
+    @Test
+    public void testSettersCreateMissingElements() throws Exception {
+        final org.esa.snap.core.datamodel.MetadataElement abs =
+                new org.esa.snap.core.datamodel.MetadataElement(AbstractMetadata.ABSTRACT_METADATA_ROOT);
+        final AbstractMetadata.DopplerCentroidCoefficientList dop = new AbstractMetadata.DopplerCentroidCoefficientList();
+        dop.time = new ProductData.UTC(1.0);
+        dop.slant_range_time = 5.5;
+        dop.coefficients = new double[]{1, 2};
+        AbstractMetadata.setDopplerCentroidCoefficients(abs, new AbstractMetadata.DopplerCentroidCoefficientList[]{dop});
+        final AbstractMetadata.DopplerCentroidCoefficientList[] back = AbstractMetadata.getDopplerCentroidCoefficients(abs);
+        assertEquals(1, back.length);
+        assertArrayEquals(new double[]{1, 2}, back[0].coefficients, 0);
+
+        final AbstractMetadata.SRGRCoefficientList srgr = new AbstractMetadata.SRGRCoefficientList();
+        srgr.time = new ProductData.UTC(1.0);
+        srgr.coefficients = new double[]{3};
+        AbstractMetadata.setSRGRCoefficients(abs, new AbstractMetadata.SRGRCoefficientList[]{srgr});
+        assertEquals(1, AbstractMetadata.getSRGRCoefficients(abs).length);
+    }
+
+    @Test
+    public void testOrbitStateVectorsWithGapsAreReadAndSorted() throws Exception {
+        final org.esa.snap.core.datamodel.MetadataElement abs =
+                new org.esa.snap.core.datamodel.MetadataElement(AbstractMetadata.ABSTRACT_METADATA_ROOT);
+        AbstractMetadata.setOrbitStateVectors(abs, new org.esa.snap.engine_utilities.datamodel.OrbitStateVector[]{
+                new org.esa.snap.engine_utilities.datamodel.OrbitStateVector(new ProductData.UTC(100.5), 1, 0, 0, 0, 0, 0),
+                new org.esa.snap.engine_utilities.datamodel.OrbitStateVector(new ProductData.UTC(100.4), 2, 0, 0, 0, 0, 0),
+                new org.esa.snap.engine_utilities.datamodel.OrbitStateVector(new ProductData.UTC(100.6), 3, 0, 0, 0, 0, 0)});
+        abs.getElement(AbstractMetadata.orbit_state_vectors).getElementAt(0).setName("orbit_vector0"); // a gap
+        final org.esa.snap.engine_utilities.datamodel.OrbitStateVector[] v = AbstractMetadata.getOrbitStateVectors(abs);
+        assertEquals(3, v.length);
+        assertEquals(2, v[0].x_pos, 0);
+        assertEquals(1, v[1].x_pos, 0);
+        assertEquals(3, v[2].x_pos, 0);
+    }
+
+    @Test
+    public void testSetAttributeVariants() {
+        final org.esa.snap.core.datamodel.MetadataElement e = new org.esa.snap.core.datamodel.MetadataElement("e");
+        AbstractMetadata.setAttribute(e, "count", 7);                  // missing: created (used to be dropped)
+        assertEquals(7, e.getAttributeInt("count"));
+        AbstractMetadata.setAttribute(e, "t", new ProductData.UTC(3.0)); // missing: created
+        assertEquals(3.0, e.getAttributeUTC("t").getMJD(), 1e-9);
+
+        AbstractMetadata.addAbstractedAttribute(e, "flag", ProductData.TYPE_UINT8, "flag", "");
+        AbstractMetadata.setAttribute(e, "flag", 99999);               // used to be stored as 159
+        assertEquals(99999, e.getAttributeInt("flag"));
+
+        AbstractMetadata.addAbstractedAttribute(e, "spacing", ProductData.TYPE_FLOAT64, "m", "");
+        AbstractMetadata.setAttribute(e, "spacing", "12.5");           // used to throw
+        assertEquals(12.5, e.getAttributeDouble("spacing"), 0);
+        try {
+            AbstractMetadata.setAttribute(e, "spacing", "abc");
+            fail();
+        } catch (IllegalArgumentException ex) {
+            assertTrue(ex.getMessage().contains("spacing"));
+        }
+    }
+
+    @Test
+    public void testHasAbstractedMetadataAcceptsTheLegacyName() {
+        final org.esa.snap.core.datamodel.Product product = new org.esa.snap.core.datamodel.Product("p", "t", 2, 2);
+        product.getMetadataRoot().addElement(new org.esa.snap.core.datamodel.MetadataElement("Abstracted Metadata"));
+        assertTrue(AbstractMetadata.hasAbstractedMetadata(product));
+    }
 }

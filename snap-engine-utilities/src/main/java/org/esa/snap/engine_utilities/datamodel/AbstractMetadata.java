@@ -47,6 +47,10 @@ public final class AbstractMetadata {
     /**
      * Default no data values
      */
+    /**
+     * Value of a numeric attribute that has not been set. A real value of 99999 cannot be told apart from it:
+     * {@link #getAttributeInt}/{@link #getAttributeDouble} report such an attribute as not set.
+     */
     public static final int NO_METADATA = 99999;
     public static final short NO_METADATA_BYTE = 0;
     public static final String NO_METADATA_STRING = "-";
@@ -497,10 +501,21 @@ public final class AbstractMetadata {
             attrib = new MetadataAttribute(tag, ProductData.TYPE_ASCII);
             dest.addAttribute(attrib);
         }
-        if (value == null || value.isEmpty())
-            attrib.getData().setElems(NO_METADATA_STRING);
-        else
-            attrib.getData().setElems(value);
+        final String text = (value == null || value.isEmpty()) ? NO_METADATA_STRING : value;
+        final ProductData data = attrib.getData();
+        if (data instanceof ProductData.ASCII) {
+            data.setElems(text);
+        } else if (data instanceof ProductData.UTC) {
+            data.setElems(parseUTC(text).getArray());
+        } else {
+            // a numeric attribute: store the number written in the text
+            try {
+                data.setElems(new String[]{text.trim()});
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Metadata attribute " + tag + " is numeric; '" + value
+                                                           + "' is not a number", e);
+            }
+        }
     }
 
     /**
@@ -513,14 +528,15 @@ public final class AbstractMetadata {
     public static void setAttribute(final MetadataElement dest, final String tag, final ProductData.UTC value) {
         if (dest == null)
             return;
+        if (value == null) {
+            SystemUtils.LOG.fine(tag + " metadata value is null");
+            return;
+        }
         final MetadataAttribute attrib = dest.getAttribute(tag);
-        if (attrib != null && value != null) {
+        if (attrib != null) {
             attrib.getData().setElems(value.getArray());
         } else {
-            if (attrib == null)
-                System.out.println(tag + " not found in metadata");
-            if (value == null)
-                System.out.println(tag + " metadata value is null");
+            dest.setAttributeUTC(tag, value); // creates it, like the String and double setters do
         }
     }
 
@@ -535,10 +551,19 @@ public final class AbstractMetadata {
         if (dest == null)
             return;
         final MetadataAttribute attrib = dest.getAttribute(tag);
-        if (attrib == null)
-            System.out.println(tag + " not found in metadata");
-        else
+        if (attrib == null) {
+            dest.setAttributeInt(tag, value); // creates it, like the String and double setters do
+        } else if (!fitsType(attrib.getDataType(), value)) {
+            // e.g. 99999 written to a UINT8 flag used to be stored as 159: widen the attribute instead
+            final MetadataAttribute wide = new MetadataAttribute(tag, ProductData.TYPE_INT32);
+            wide.setUnit(attrib.getUnit());
+            wide.setDescription(attrib.getDescription());
+            wide.getData().setElemInt(value);
+            dest.removeAttribute(attrib);
+            dest.addAttribute(wide);
+        } else {
             attrib.getData().setElemInt(value);
+        }
     }
 
     /**
@@ -591,6 +616,23 @@ public final class AbstractMetadata {
      *
      * @return the time, or a new "no metadata" time (logged) if the text cannot be parsed
      */
+    static boolean fitsType(final int dataType, final long value) {
+        switch (dataType) {
+            case ProductData.TYPE_INT8:
+                return value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE;
+            case ProductData.TYPE_UINT8:
+                return value >= 0 && value <= 0xFF;
+            case ProductData.TYPE_INT16:
+                return value >= Short.MIN_VALUE && value <= Short.MAX_VALUE;
+            case ProductData.TYPE_UINT16:
+                return value >= 0 && value <= 0xFFFF;
+            case ProductData.TYPE_UINT32:
+                return value >= 0;
+            default:
+                return true;
+        }
+    }
+
     public static ProductData.UTC parseUTC(final String timeStr) {
         if (timeStr == null || timeStr.trim().isEmpty()) {
             return noMetadataUTC();
@@ -727,8 +769,8 @@ public final class AbstractMetadata {
         if (root == null) {
             return false;
         }
-        MetadataElement abstractedMetadata = root.getElement(AbstractMetadata.ABSTRACT_METADATA_ROOT);
-        return (abstractedMetadata != null);
+        return root.getElement(AbstractMetadata.ABSTRACT_METADATA_ROOT) != null
+                || root.getElement("Abstracted Metadata") != null; // legacy, as accepted by getAbstractedMetadata
     }
 
     /**
@@ -771,7 +813,10 @@ public final class AbstractMetadata {
         setAttribute(abstractedMetadata, last_line_time, product.getEndTime());
 
         if(product.getProductReader() != null && product.getProductReader().getReaderPlugIn() != null) {
-            setAttribute(abstractedMetadata, MISSION, product.getProductReader().getReaderPlugIn().getFormatNames()[0]);
+            final String[] formats = product.getProductReader().getReaderPlugIn().getFormatNames();
+            if (formats != null && formats.length > 0) {
+                setAttribute(abstractedMetadata, MISSION, formats[0]);
+            }
         }
     }
 
@@ -790,21 +835,40 @@ public final class AbstractMetadata {
         if (version.equals(METADATA_VERSION))
             return;
 
+        // patching is bookkeeping, not an edit: keep the product's modified flag as it was
+        final Product product = abstractedMetadata.getProduct();
+        final boolean wasModified = product != null && product.isModified();
+
         final MetadataElement tmpElem = new MetadataElement("tmp");
         final MetadataElement completeMetadata = addAbstractedMetadataHeader(tmpElem);
 
-        final MetadataAttribute[] attribs = completeMetadata.getAttributes();
-        for (MetadataAttribute at : attribs) {
+        for (MetadataAttribute at : completeMetadata.getAttributes()) {
             if (!abstractedMetadata.containsAttribute(at.getName())) {
+                completeMetadata.removeAttribute(at);
                 abstractedMetadata.addAttribute(at);
-                abstractedMetadata.getProduct().setModified(false);
             }
+        }
+        // the elements (orbit state vectors, SRGR and Doppler coefficients) too: their getters/setters need them
+        for (MetadataElement elem : completeMetadata.getElements()) {
+            if (!abstractedMetadata.containsElement(elem.getName())) {
+                completeMetadata.removeElement(elem);
+                abstractedMetadata.addElement(elem);
+            }
+        }
+        // record the patch, so it is done once and not on every call
+        abstractedMetadata.setAttributeString(abstracted_metadata_version, METADATA_VERSION);
+
+        if (product != null) {
+            product.setModified(wasModified);
         }
     }
 
     public static MetadataElement getSecondaryMetadata(final MetadataElement targetRoot) {
         MetadataElement targetSecondaryMetadataRoot = targetRoot.getElement(SECONDARY_METADATA_ROOT);
-        if (targetSecondaryMetadataRoot == null) {
+        if (targetSecondaryMetadataRoot != null) {
+            // a stack can carry the new root name with legacy Master_bands/Slave_bands attributes
+            renameLegacyMetadataAttributes(targetSecondaryMetadataRoot);
+        } else {
             // Check for legacy name from old products
             targetSecondaryMetadataRoot = targetRoot.getElement(LEGACY_SLAVE_METADATA_ROOT);
             if (targetSecondaryMetadataRoot != null) {
@@ -890,11 +954,12 @@ public final class AbstractMetadata {
         if (elemRoot == null) {
             return new OrbitStateVector[]{};
         }
-        final int numElems = elemRoot.getNumElements();
-        final OrbitStateVector[] orbitStateVectors = new OrbitStateVector[numElems];
-        for (int i = 0; i < numElems; i++) {
+        // take the elements as they are (their names may have gaps) and return them in time order
+        final MetadataElement[] subElems = elemRoot.getElements();
+        final OrbitStateVector[] orbitStateVectors = new OrbitStateVector[subElems.length];
+        for (int i = 0; i < subElems.length; i++) {
 
-            final MetadataElement subElemRoot = elemRoot.getElement(orbit_vector + (i + 1));
+            final MetadataElement subElemRoot = subElems[i];
             final OrbitStateVector vector = new OrbitStateVector(
                     subElemRoot.getAttributeUTC(orbit_vector_time),
                     subElemRoot.getAttributeDouble(orbit_vector_x_pos),
@@ -905,6 +970,7 @@ public final class AbstractMetadata {
                     subElemRoot.getAttributeDouble(orbit_vector_z_vel));
             orbitStateVectors[i] = vector;
         }
+        java.util.Arrays.sort(orbitStateVectors, (a, b) -> Double.compare(a.time.getMJD(), b.time.getMJD()));
         return orbitStateVectors;
     }
 
@@ -913,11 +979,11 @@ public final class AbstractMetadata {
      *
      * @param absRoot           Abstracted metadata root.
      * @param orbitStateVectors The orbit state vectors.
-     * @throws Exception if orbit state vector length is not correct
+     * @throws Exception declared for compatibility; not thrown
      */
     public static void setOrbitStateVectors(final MetadataElement absRoot, final OrbitStateVector[] orbitStateVectors) throws Exception {
 
-        final MetadataElement elemRoot = absRoot.getElement(orbit_state_vectors);
+        final MetadataElement elemRoot = getOrCreateElement(absRoot, orbit_state_vectors);
 
         //remove old
         final MetadataElement[] oldList = elemRoot.getElements();
@@ -958,7 +1024,7 @@ public final class AbstractMetadata {
                 final SRGRCoefficientList srgrList = new SRGRCoefficientList();
                 srgrList.time = listElem.getAttributeUTC(srgr_coef_time);
                 srgrList.timeMJD = srgrList.time.getMJD();
-                srgrList.ground_range_origin = listElem.getAttributeDouble(ground_range_origin);
+                srgrList.ground_range_origin = listElem.getAttributeDouble(ground_range_origin, 0.0);
 
                 final int numSubElems = listElem.getNumElements();
                 srgrList.coefficients = new double[numSubElems];
@@ -980,7 +1046,7 @@ public final class AbstractMetadata {
      */
     public static void setSRGRCoefficients(final MetadataElement absRoot, final SRGRCoefficientList[] srgrCoefList) {
 
-        final MetadataElement elemRoot = absRoot.getElement(srgr_coefficients);
+        final MetadataElement elemRoot = getOrCreateElement(absRoot, srgr_coefficients);
 
         //remove old
         final MetadataElement[] oldList = elemRoot.getElements();
@@ -1020,6 +1086,9 @@ public final class AbstractMetadata {
     public static DopplerCentroidCoefficientList[] getDopplerCentroidCoefficients(final MetadataElement absRoot) {
 
         final MetadataElement elemRoot = absRoot.getElement(dop_coefficients);
+        if (elemRoot == null) {
+            return new DopplerCentroidCoefficientList[0];
+        }
         final MetadataElement[] dop_coef_listElem = elemRoot.getElements();
         final DopplerCentroidCoefficientList[] dopCoefficientList = new DopplerCentroidCoefficientList[dop_coef_listElem.length];
         int k = 0;
@@ -1042,7 +1111,7 @@ public final class AbstractMetadata {
 
     public static void setDopplerCentroidCoefficients(final MetadataElement absRoot, final DopplerCentroidCoefficientList[] dopList) {
 
-        final MetadataElement elemRoot = absRoot.getElement(AbstractMetadata.dop_coefficients);
+        final MetadataElement elemRoot = getOrCreateElement(absRoot, AbstractMetadata.dop_coefficients);
 
         //remove old
         final MetadataElement[] oldList = elemRoot.getElements();
@@ -1074,6 +1143,15 @@ public final class AbstractMetadata {
                 AbstractMetadata.setAttribute(coefElem, AbstractMetadata.dop_coef, coefValue);
             }
         }
+    }
+
+    private static MetadataElement getOrCreateElement(final MetadataElement parent, final String name) {
+        MetadataElement elem = parent.getElement(name);
+        if (elem == null) {
+            elem = new MetadataElement(name);
+            parent.addElement(elem);
+        }
+        return elem;
     }
 
     public static class SRGRCoefficientList {
