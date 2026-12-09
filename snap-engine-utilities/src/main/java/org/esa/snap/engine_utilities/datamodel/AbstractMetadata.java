@@ -21,11 +21,18 @@ import org.esa.snap.core.datamodel.MetadataElement;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.util.StringUtils;
+import org.esa.snap.core.util.SystemUtils;
 
 import java.text.DateFormat;
 import java.text.ParseException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Creates a generic interface to metadata
@@ -567,43 +574,123 @@ public final class AbstractMetadata {
         }
     }
 
-    public static ProductData.UTC parseUTC(final String timeStr) {
-        try {
-            if (timeStr == null)
-                return NO_METADATA_UTC;
-            return ProductData.UTC.parse(timeStr);
-        } catch (ParseException e) {
-            try {
-                final int dotPos = timeStr.lastIndexOf(".");
-                if (dotPos > 0) {
-                    String fractionString = timeStr.substring(dotPos + 1, timeStr.length());
-                    //fix some ERS times
-                    fractionString = fractionString.replaceAll("-", "");
-                    String newTimeStr = timeStr.substring(0, dotPos) + fractionString;
-                    return ProductData.UTC.parse(newTimeStr);
-                }
-            } catch (ParseException e2) {
-                return NO_METADATA_UTC;
-            }
-        }
-        return NO_METADATA_UTC;
+    /**
+     * @return a new instance equal to {@link #NO_METADATA_UTC}; callers may modify it without affecting the constant
+     */
+    public static ProductData.UTC noMetadataUTC() {
+        return new ProductData.UTC(NO_METADATA_UTC.getMJD());
     }
 
-    public static ProductData.UTC parseUTC(final String timeStr, final DateFormat format) {
+    private static final Pattern ISO_TIME = Pattern.compile(
+            "(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?\\s*(Z|[+-]\\d{2}:?\\d{2})?");
+
+    /**
+     * Parses a time in the default UTC format ({@code dd-MMM-yyyy HH:mm:ss[.ffffff]}). More than six fraction digits
+     * are truncated to microseconds, non-digits inside the fraction are dropped (some ERS products write
+     * {@code .123-456}), and ISO-8601 ({@code yyyy-MM-ddTHH:mm:ss[.f][Z|+hh:mm]}) is accepted as well.
+     *
+     * @return the time, or a new "no metadata" time (logged) if the text cannot be parsed
+     */
+    public static ProductData.UTC parseUTC(final String timeStr) {
+        if (timeStr == null || timeStr.trim().isEmpty()) {
+            return noMetadataUTC();
+        }
+        final String text = timeStr.trim();
         try {
-            final int dotPos = timeStr.lastIndexOf('.');
-            if (dotPos > 0) {
-                final String newTimeStr = timeStr.substring(0, Math.min(dotPos + 7, timeStr.length()));
-                try {
-                    return ProductData.UTC.parse(newTimeStr, format);
-                } catch (Throwable e) {
-                    return ProductData.UTC.parse(newTimeStr, format);
+            return ProductData.UTC.parse(text);
+        } catch (ParseException | IllegalArgumentException e) {
+            // try the fixes below
+        }
+        final String normalized = normalizeFraction(text);
+        if (normalized != null) {
+            try {
+                return ProductData.UTC.parse(normalized);
+            } catch (ParseException | IllegalArgumentException e) {
+                // try ISO below
+            }
+        }
+        final ProductData.UTC iso = parseIsoUTC(text);
+        if (iso != null) {
+            return iso;
+        }
+        SystemUtils.LOG.warning("Unable to parse UTC time '" + timeStr + "'");
+        return noMetadataUTC();
+    }
+
+    /**
+     * Parses a time with the given format. The fraction of seconds is handled as in {@link #parseUTC(String)}, and
+     * ISO-8601 text (with 'Z' or an offset, which is applied) is accepted whatever the format.
+     *
+     * @return the time, or a new "no metadata" time (logged) if the text cannot be parsed
+     */
+    public static ProductData.UTC parseUTC(final String timeStr, final DateFormat format) {
+        if (timeStr == null || timeStr.trim().isEmpty()) {
+            return noMetadataUTC();
+        }
+        final String text = timeStr.trim();
+        final ProductData.UTC iso = parseIsoUTC(text);
+        if (iso != null) {
+            return iso;
+        }
+        final String normalized = normalizeFraction(text);
+        try {
+            return ProductData.UTC.parse(normalized != null ? normalized : text, format);
+        } catch (ParseException | IllegalArgumentException e) {
+            SystemUtils.LOG.warning("Unable to parse UTC time '" + timeStr + "': " + e.getMessage());
+            return noMetadataUTC();
+        }
+    }
+
+    /**
+     * @return the text with its fraction of seconds reduced to at most six digits (non-digits dropped), or null if
+     * there is no fraction or the fraction holds no digit
+     */
+    static String normalizeFraction(final String text) {
+        final int dotPos = text.lastIndexOf('.');
+        if (dotPos <= 0) {
+            return null;
+        }
+        final StringBuilder digits = new StringBuilder(6);
+        for (int i = dotPos + 1; i < text.length() && digits.length() < 6; i++) {
+            final char c = text.charAt(i);
+            if (Character.isDigit(c)) {
+                digits.append(c);
+            } else if (c != '-') {
+                break; // e.g. a time zone suffix: not part of the fraction
+            }
+        }
+        if (digits.length() == 0) {
+            return null;
+        }
+        return text.substring(0, dotPos + 1) + digits;
+    }
+
+    /**
+     * @return the UTC time of an ISO-8601 text (offset applied; no offset means UTC), or null if it is not ISO
+     */
+    static ProductData.UTC parseIsoUTC(final String text) {
+        final Matcher m = ISO_TIME.matcher(text);
+        if (!m.matches()) {
+            return null;
+        }
+        try {
+            final LocalDateTime local = LocalDateTime.parse(m.group(1) + 'T' + m.group(2));
+            final String zone = m.group(4);
+            final ZoneOffset offset = (zone == null || zone.equals("Z")) ? ZoneOffset.UTC
+                    : ZoneOffset.of(zone.length() == 5 ? zone.substring(0, 3) + ':' + zone.substring(3) : zone);
+            final Instant instant = local.toInstant(offset);
+            long micros = 0;
+            if (m.group(3) != null) {
+                String f = m.group(3);
+                f = f.length() > 6 ? f.substring(0, 6) : f;
+                micros = Long.parseLong(f);
+                for (int i = f.length(); i < 6; i++) {
+                    micros *= 10;
                 }
             }
-            return ProductData.UTC.parse(timeStr, format);
-        } catch (Throwable e) {
-            System.out.println("UTC parse error:"+ timeStr +":"+ e.toString());
-            return NO_METADATA_UTC;
+            return ProductData.UTC.create(Date.from(instant), micros);
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 

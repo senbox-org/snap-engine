@@ -18,6 +18,7 @@ package org.esa.snap.engine_utilities.gpf;
 import org.esa.snap.core.dataio.ProductIO;
 import org.esa.snap.core.dataio.ProductWriter;
 import org.esa.snap.core.datamodel.*;
+import org.esa.snap.core.dataop.barithm.BandArithmetic;
 import org.esa.snap.core.util.Guardian;
 import org.esa.snap.core.util.StringUtils;
 import org.esa.snap.core.util.math.MathUtils;
@@ -26,6 +27,7 @@ import org.esa.snap.engine_utilities.datamodel.Unit;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Paths;
 import java.text.DateFormat;
 import java.util.Arrays;
@@ -35,7 +37,7 @@ import java.util.Arrays;
  */
 public final class ReaderUtils {
 
-    private static final String[] MONTHS = new String[]{"JAN", "FEB", "MAR", "APR", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+    private static final String[] MONTHS = new String[]{"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
 
     public static Band createVirtualPhaseBand(final Product product, final Band bandI, final Band bandQ, final String countStr) {
         final String expression = "atan2(" + bandQ.getName() + ',' + bandI.getName() + ')';
@@ -71,11 +73,8 @@ public final class ReaderUtils {
 
     public static Band createVirtualIntensityBand(final Product product, final Band bandI, final Band bandQ,
                                                   final String bandName, final String suffix) {
-        final String bandNameI = bandI.getName();
         final double nodatavalueI = bandI.getNoDataValue();
-        final String bandNameQ = bandQ.getName();
-        final String expression = bandNameI + " == " + nodatavalueI + " ? " + nodatavalueI + " : " +
-                bandNameI + " * " + bandNameI + " + " + bandNameQ + " * " + bandNameQ;
+        final String expression = noDataCondition(bandI, bandQ) + " ? " + nodatavalueI + " : " + powerExpression(bandI, bandQ);
 
         String name = bandName;
         if (!name.endsWith(suffix)) {
@@ -108,11 +107,9 @@ public final class ReaderUtils {
 
     public static Band createVirtualIntensityDBBand(final Product product, final Band bandI, final Band bandQ,
                                                     final String bandName, final String suffix) {
-        final String bandNameI = bandI.getName();
         final double nodatavalueI = bandI.getNoDataValue();
-        final String bandNameQ = bandQ.getName();
-        final String expression = bandNameI + " == " + nodatavalueI + " ? " + nodatavalueI + " : 10.0*log10(" +
-                bandNameI + " * " + bandNameI + " + " + bandNameQ + " * " + bandNameQ + ")";
+        final String expression = noDataCondition(bandI, bandQ) + " ? " + nodatavalueI + " : 10.0*log10(" +
+                powerExpression(bandI, bandQ) + ")";
 
         String name = bandName;
         if (!name.endsWith(suffix)) {
@@ -123,7 +120,7 @@ public final class ReaderUtils {
                 bandI.getRasterWidth(),
                 bandI.getRasterHeight(),
                 expression);
-        virtBand.setUnit(Unit.INTENSITY);
+        virtBand.setUnit(Unit.INTENSITY_DB);
         virtBand.setDescription("Intensity in dB from complex data");
         virtBand.setNoDataValueUsed(true);
         virtBand.setNoDataValue(nodatavalueI);
@@ -140,6 +137,21 @@ public final class ReaderUtils {
     }
 
     /**
+     * A complex sample is no-data only when both its I and its Q value are no-data (I == 0 with Q != 0 is a valid
+     * sample).
+     */
+    static String noDataCondition(final Band bandI, final Band bandQ) {
+        return "(" + BandArithmetic.createExternalName(bandI.getName()) + " == " + bandI.getNoDataValue() + " && "
+                + BandArithmetic.createExternalName(bandQ.getName()) + " == " + bandQ.getNoDataValue() + ")";
+    }
+
+    static String powerExpression(final Band bandI, final Band bandQ) {
+        final String i = BandArithmetic.createExternalName(bandI.getName());
+        final String q = BandArithmetic.createExternalName(bandQ.getName());
+        return i + " * " + i + " + " + q + " * " + q;
+    }
+
+    /**
      * Returns a <code>Path</code> if the given input is a <code>String</code>,a <code>File</code> or <code>Path</code>,
      * otherwise it returns null;
      *
@@ -148,7 +160,11 @@ public final class ReaderUtils {
      */
     public static Path getPathFromInput(final Object input) {
         if (input instanceof String) {
-            return Paths.get((String) input);
+            try {
+                return Paths.get((String) input);
+            } catch (InvalidPathException e) {
+                return null;
+            }
         } else if (input instanceof File) {
             return ((File) input).toPath();
         } else if (input instanceof Path) {
@@ -167,10 +183,9 @@ public final class ReaderUtils {
         final float[] fineLatTiePoints = new float[gridWidth * gridHeight];
         ReaderUtils.createFineTiePointGrid(2, 2, gridWidth, gridHeight, latCorners, fineLatTiePoints);
 
-        double subSamplingX = product.getSceneRasterWidth() / (double) (gridWidth - 1);
-        double subSamplingY = product.getSceneRasterHeight() / (double) (gridHeight - 1);
-        if (subSamplingX == 0 || subSamplingY == 0)
-            return;
+        // the corners are the centres of the first and last pixels: tie points span 0.5 .. W-0.5
+        final double subSamplingX = cornerSubSampling(product.getSceneRasterWidth(), gridWidth);
+        final double subSamplingY = cornerSubSampling(product.getSceneRasterHeight(), gridHeight);
 
         final TiePointGrid latGrid = new TiePointGrid(OperatorUtils.TPG_LATITUDE, gridWidth, gridHeight, 0.5f, 0.5f,
                 subSamplingX, subSamplingY, fineLatTiePoints);
@@ -200,10 +215,9 @@ public final class ReaderUtils {
         final float[] fineLatTiePoints = new float[gridWidth * gridHeight];
         ReaderUtils.createFineTiePointGrid(2, 2, gridWidth, gridHeight, latCorners, fineLatTiePoints);
 
-        double subSamplingX = product.getSceneRasterWidth() / (double) (gridWidth - 1);
-        double subSamplingY = product.getSceneRasterHeight() / (double) (gridHeight - 1);
-        if (subSamplingX == 0 || subSamplingY == 0)
-            return;
+        // the corners are the centres of the first and last pixels: tie points span 0.5 .. W-0.5
+        final double subSamplingX = cornerSubSampling(product.getSceneRasterWidth(), gridWidth);
+        final double subSamplingY = cornerSubSampling(product.getSceneRasterHeight(), gridHeight);
 
         final TiePointGrid latGrid = new TiePointGrid(OperatorUtils.TPG_LATITUDE, gridWidth, gridHeight, 0.5f, 0.5f,
                 subSamplingX, subSamplingY, fineLatTiePoints);
@@ -221,6 +235,11 @@ public final class ReaderUtils {
         product.addTiePointGrid(latGrid);
         product.addTiePointGrid(lonGrid);
         product.setSceneGeoCoding(tpGeoCoding);
+    }
+
+    static double cornerSubSampling(final int rasterSize, final int gridSize) {
+        final double s = (rasterSize - 1) / (double) (gridSize - 1);
+        return s > 0 ? s : 1.0; // one-pixel raster: any spacing keeps the grid valid
     }
 
     public static void createFineTiePointGrid(final int coarseGridWidth,
@@ -310,7 +329,7 @@ public final class ReaderUtils {
     }
 
     public static double getLineTimeInterval(final ProductData.UTC startUTC, final ProductData.UTC endUTC, final int sceneHeight) {
-        if (startUTC == null || endUTC == null)
+        if (startUTC == null || endUTC == null || sceneHeight < 2)
             return 0;
         final double startTime = startUTC.getMJD() * 24.0 * 3600.0;
         final double stopTime = endUTC.getMJD() * 24.0 * 3600.0;
@@ -344,7 +363,7 @@ public final class ReaderUtils {
 
     public static ProductData.UTC getTime(final MetadataElement elem, final String tag, final DateFormat timeFormat) {
         if (elem == null)
-            return AbstractMetadata.NO_METADATA_UTC;
+            return AbstractMetadata.noMetadataUTC();
         final String timeStr = createValidUTCString(elem.getAttributeString(tag, " ").toUpperCase(),
                 new char[]{':', '.', '-'}, ' ').trim();
         return AbstractMetadata.parseUTC(timeStr, timeFormat);
@@ -381,6 +400,9 @@ public final class ReaderUtils {
 
     public static String findExtensionForFormat(final String formatName) {
         final ProductWriter writer = ProductIO.getProductWriter(formatName);
+        if (writer == null) {
+            throw new IllegalArgumentException("No product writer for format " + formatName);
+        }
         return writer.getWriterPlugIn().getDefaultFileExtensions()[0];
     }
 }
