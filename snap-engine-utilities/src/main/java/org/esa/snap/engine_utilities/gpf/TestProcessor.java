@@ -85,7 +85,7 @@ public class TestProcessor {
     }
 
     /**
-     * @return true when at least one band of the product holds a sample that is not zero, NaN or no-data
+     * @return true when at least one band of the product holds a sample that is not NaN or no-data
      */
     static boolean hasData(final Product product) throws IOException {
         for (Band band : product.getBands()) {

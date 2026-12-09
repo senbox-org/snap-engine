@@ -219,7 +219,15 @@ public class TestTestUtils {
         final Product product = TestUtils.createProduct("test", 100, 100);
         final Band band = new Band("empty", ProductData.TYPE_FLOAT32, 100, 100);
         band.setData(ProductData.createInstance(new float[100 * 100]));
+        band.setNoDataValue(0);
+        band.setNoDataValueUsed(true);
         product.addBand(band);
+        // an all-zero band without no-data value is valid data (e.g. the log ratio of identical images)
+        final Product zeros = TestUtils.createProduct("test", 100, 100);
+        final Band zeroBand = new Band("zeros", ProductData.TYPE_FLOAT32, 100, 100);
+        zeroBand.setData(ProductData.createInstance(new float[100 * 100]));
+        zeros.addBand(zeroBand);
+        TestUtils.verifyProduct(zeros, true, true, true);
         try {
             TestUtils.verifyProduct(product, true, true, true);
             fail("an all-zero band must fail verifyBandData");

@@ -164,7 +164,8 @@ public class TestUtils {
 
     /**
      * Reads a central window (at most {@value #MAX_SAMPLE_DIMENSION} pixels square, half the raster in each
-     * dimension otherwise) and reports whether every sample is no-data, zero or NaN.
+     * dimension otherwise) and reports whether every sample is NaN or the band's no-data value. (Zero is a valid
+     * value unless it is the band's no-data value: e.g. the log ratio of two identical images.)
      */
     public static boolean isAllNoData(final Band b) throws IOException {
         final int rasterW = b.getRasterWidth();
@@ -183,7 +184,7 @@ public class TestUtils {
         for (int y = y0; y < y0 + h; ++y) {
             b.readPixels(x0, y, w, 1, floatValues, ProgressMonitor.NULL);
             for (float f : floatValues) {
-                if (!(f == 0 || Float.isNaN(f) || (noDataUsed && f == noData))) {
+                if (!(Float.isNaN(f) || (noDataUsed && f == noData))) {
                     return false;
                 }
             }
