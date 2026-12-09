@@ -15,9 +15,9 @@
  */
 package org.esa.snap.engine_utilities.util;
 
-import org.apache.commons.io.IOUtils;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
@@ -37,7 +37,8 @@ import static java.nio.file.StandardCopyOption.*;
 public class FileIOUtils {
 
     /**
-     * Reads a text file and replaces all outText with newText
+     * Reads a UTF-8 text file and replaces every occurrence of oldText (literal text, not a regular expression) with
+     * newText. The output is written also when the input is empty.
      *
      * @param inFile  input file
      * @param outFile output file
@@ -47,23 +48,18 @@ public class FileIOUtils {
      */
     public static void replaceText(final File inFile, final File outFile,
                                    final String oldText, final String newText) throws IOException {
-        final List<String> lines;
-        try (FileReader fileReader = new FileReader(inFile)) {
-            lines = IOUtils.readLines(fileReader);
-
-            for (int i = 0; i < lines.size(); ++i) {
-                String line = lines.get(i);
-                if (line.contains(oldText)) {
-                    lines.set(i, line.replaceAll(oldText, newText));
-                }
+        final List<String> lines = Files.readAllLines(inFile.toPath(), StandardCharsets.UTF_8);
+        for (int i = 0; i < lines.size(); ++i) {
+            final String line = lines.get(i);
+            if (line.contains(oldText)) {
+                lines.set(i, line.replace(oldText, newText));
             }
         }
-
-        if (!lines.isEmpty()) {
-            try (FileWriter fileWriter = new FileWriter(outFile)) {
-                IOUtils.writeLines(lines, "\n", fileWriter);
+        try (Writer writer = Files.newBufferedWriter(outFile.toPath(), StandardCharsets.UTF_8)) {
+            for (String line : lines) {
+                writer.write(line);
+                writer.write('\n');
             }
-
         }
     }
 
@@ -79,15 +75,15 @@ public class FileIOUtils {
         }
 
         private boolean copyFile(final Path source, final Path target) throws IOException {
-            try {
-                if (isMove)
+            if (isMove) {
+                try {
                     Files.move(source, target, ATOMIC_MOVE, REPLACE_EXISTING);
-                else
-                    Files.copy(source, target, COPY_ATTRIBUTES, REPLACE_EXISTING);
-            } catch (FileAlreadyExistsException x) {
-                // ignore
-            } catch (NoSuchFileException x) {
-                // ignore
+                } catch (AtomicMoveNotSupportedException e) {
+                    // e.g. another drive or file system: copy and delete
+                    Files.move(source, target, REPLACE_EXISTING);
+                }
+            } else {
+                Files.copy(source, target, COPY_ATTRIBUTES, REPLACE_EXISTING);
             }
             return true;
         }
@@ -143,8 +139,9 @@ public class FileIOUtils {
             throw new NotDirectoryException("The target path '" + targetPath + "' is not a directory.");
         }
         Path target = targetPath.resolve(sourcePath.getFileName());
-        // follow links when copying files
-        EnumSet<FileVisitOption> opts = EnumSet.of(FileVisitOption.FOLLOW_LINKS);
+        // follow links when copying files; when moving, move the links themselves (following them would move the
+        // files out of the link targets)
+        EnumSet<FileVisitOption> opts = move ? EnumSet.noneOf(FileVisitOption.class) : EnumSet.of(FileVisitOption.FOLLOW_LINKS);
         CopyDirVisitor visitor = new CopyDirVisitor(sourcePath, target, move);
         Files.walkFileTree(sourcePath, opts, Integer.MAX_VALUE, visitor);
         return target;
@@ -158,8 +155,8 @@ public class FileIOUtils {
     }
 
     public static void moveFolder(final Path source, final Path target) throws IOException {
-        // follow links when copying files
-        final EnumSet<FileVisitOption> opts = EnumSet.of(FileVisitOption.FOLLOW_LINKS);
+        // move links, don't follow them
+        final EnumSet<FileVisitOption> opts = EnumSet.noneOf(FileVisitOption.class);
         final CopyDirVisitor tc = new CopyDirVisitor(source, target, true);
         Files.walkFileTree(source, opts, Integer.MAX_VALUE, tc);
     }
@@ -214,7 +211,7 @@ public class FileIOUtils {
         return file;
     }
 
-    private static Boolean supportsPosix;
+    private static volatile Boolean supportsPosix;
 
     private static boolean isPosixFileSystem() {
         if (supportsPosix == null) {
