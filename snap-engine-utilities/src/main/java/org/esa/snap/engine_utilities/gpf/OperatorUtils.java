@@ -29,6 +29,7 @@ import org.esa.snap.core.datamodel.TiePointGeoCoding;
 import org.esa.snap.core.datamodel.TiePointGrid;
 import org.esa.snap.core.datamodel.VirtualBand;
 import org.esa.snap.core.gpf.OperatorException;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.ProductUtils;
 import org.esa.snap.core.util.math.MathUtils;
 import org.esa.snap.engine_utilities.datamodel.AbstractMetadata;
@@ -389,8 +390,7 @@ public final class OperatorUtils {
      * @param sourceProduct   the input product
      * @param sourceBandNames the select band names
      * @param includeVirtualBands include virtual bands by default
-     * @return band list
-     * @throws OperatorException if source band not found
+     * @return the bands that exist; names that are not found are skipped and logged as a warning
      */
     public static Band[] getSourceBands(final Product sourceProduct, String[] sourceBandNames, final boolean includeVirtualBands) throws OperatorException {
 
@@ -409,6 +409,9 @@ public final class OperatorUtils {
             final Band sourceBand = sourceProduct.getBand(sourceBandName);
             if (sourceBand != null) {
                 sourceBandList.add(sourceBand);
+            } else {
+                SystemUtils.LOG.warning("Source band " + sourceBandName + " not found in " + sourceProduct.getName()
+                                                + "; it is skipped");
             }
         }
         return sourceBandList.toArray(new Band[sourceBandList.size()]);
@@ -451,7 +454,13 @@ public final class OperatorUtils {
             }
         }
 
-        System.out.println(message);
+        if (e instanceof Error) {
+            throw (Error) e;   // OutOfMemoryError etc. must not become a catchable OperatorException
+        }
+        if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+        }
+        SystemUtils.LOG.severe(opName + ": " + message);
         throw new OperatorException(message, e);
     }
 
@@ -537,24 +546,19 @@ public final class OperatorUtils {
         final Band[] sourceBands = getSourceBands(sourceProduct, sourceBandNames, false);
 
         final MetadataElement absRoot = AbstractMetadata.getAbstractedMetadata(sourceProduct);
-        final boolean isPolsar = absRoot.getAttributeInt(AbstractMetadata.polsarData, 0) == 1;
+        final boolean isPolsar = absRoot != null && absRoot.getAttributeInt(AbstractMetadata.polsarData, 0) == 1;
 
         String targetBandName;
         for (int i = 0; i < sourceBands.length; i++) {
 
             final Band srcBand = sourceBands[i];
-            String unit = srcBand.getUnit();
-            if (unit == null) {
-                unit = Unit.AMPLITUDE;  // assume amplitude
-            }
+            final String srcUnit = srcBand.getUnit();
+            final String unit = srcUnit == null ? "" : srcUnit;
 
             String targetUnit = "";
 
-            if (unit.contains(Unit.IMAGINARY) && outputIntensity && !isPolsar) {
+            if ((unit.contains(Unit.REAL) || unit.contains(Unit.IMAGINARY)) && outputIntensity && !isPolsar) {
 
-                throw new OperatorException("Real and imaginary bands should be selected in pairs");
-
-            } else if (unit.contains(Unit.REAL) && outputIntensity && !isPolsar) {
 
                 if (i == sourceBands.length - 1) {
                     throw new OperatorException("Real and imaginary bands should be selected in pairs");
@@ -564,17 +568,19 @@ public final class OperatorUtils {
                         (unit.equals(Unit.IMAGINARY) && nextUnit.equals(Unit.REAL)))) {
                     throw new OperatorException("Real and imaginary bands should be selected in pairs");
                 }
-                final String[] srcBandNames = new String[2];
-                srcBandNames[0] = srcBand.getName();
-                srcBandNames[1] = sourceBands[i + 1].getName();
-                targetBandName = "Intensity";
-                final String suff = getSuffixFromBandName(srcBandNames[0]);
-                if (suff != null) {
-                    targetBandName += '_' + suff;
+                // keep the order i, q whichever comes first
+                final Band realBand = unit.equals(Unit.REAL) ? srcBand : sourceBands[i + 1];
+                final Band imagBand = unit.equals(Unit.REAL) ? sourceBands[i + 1] : srcBand;
+                final String realSuffix = getSuffixFromBandName(realBand.getName());
+                final String imagSuffix = getSuffixFromBandName(imagBand.getName());
+                if (realSuffix != null && imagSuffix != null && !realSuffix.equals(imagSuffix)) {
+                    throw new OperatorException("Real and imaginary bands should be selected in pairs: "
+                                                        + realBand.getName() + " and " + imagBand.getName() + " do not match");
                 }
-                if (isPolsar) {
-                    final String pre = getPrefixFromBandName(srcBandNames[0]);
-                    targetBandName = "Intensity_" + pre;
+                final String[] srcBandNames = {realBand.getName(), imagBand.getName()};
+                targetBandName = "Intensity";
+                if (realSuffix != null) {
+                    targetBandName += '_' + realSuffix;
                 }
                 ++i;
                 if (targetProduct.getBand(targetBandName) == null) {
@@ -588,7 +594,7 @@ public final class OperatorUtils {
                 targetBandName = srcBand.getName();
                 if (targetProduct.getBand(targetBandName) == null) {
                     targetBandNameToSourceBandName.put(targetBandName, srcBandNames);
-                    targetUnit = unit;
+                    targetUnit = srcUnit == null ? Unit.AMPLITUDE : srcUnit;  // no unit: assumed amplitude, as before
                 }
             }
 
@@ -600,9 +606,12 @@ public final class OperatorUtils {
                 int dataType = srcBand.getDataType();
                 if (outputFloat)
                     dataType = ProductData.TYPE_FLOAT32;
-                if (outputIntensity && (dataType == ProductData.TYPE_INT8 || dataType == ProductData.TYPE_INT16))
+                // I*I + Q*Q of int16 data reaches 2 * 32768^2, beyond INT32: use float for intensities of integers
+                if (outputIntensity && Unit.INTENSITY.equals(targetUnit) && !ProductData.isFloatingPointType(dataType))
+                    dataType = ProductData.TYPE_FLOAT32;
+                else if (outputIntensity && (dataType == ProductData.TYPE_INT8 || dataType == ProductData.TYPE_INT16))
                     dataType = ProductData.TYPE_INT32;
-                if (outputIntensity && (dataType == ProductData.TYPE_UINT8 || dataType == ProductData.TYPE_UINT16))
+                else if (outputIntensity && (dataType == ProductData.TYPE_UINT8 || dataType == ProductData.TYPE_UINT16))
                     dataType = ProductData.TYPE_UINT32;
 
                 final Band targetBand = new Band(targetBandName, dataType, targetDim.width, targetDim.height);
@@ -629,7 +638,7 @@ public final class OperatorUtils {
     static Dimension getTargetDimensions(int srcProductWidth, int srcProductHeight,
                                                 int trgProductWidth, int trgProductHeight,
                                                 int srcBandWidth, int srcBandHeight) {
-        if (srcProductWidth == srcBandWidth) {
+        if (srcProductWidth == srcBandWidth && srcProductHeight == srcBandHeight) {
             return new Dimension(trgProductWidth, trgProductHeight);
         } else {
             double ratioW = srcProductWidth / (double) trgProductWidth;
@@ -651,12 +660,14 @@ public final class OperatorUtils {
     public static Rectangle[] getAllTileRectangles(final Product sourceProduct, final Dimension tileSize,
                                                    final int margin) {
 
-        if(tileSize.getHeight() > sourceProduct.getSceneRasterHeight() || tileSize.getWidth() > sourceProduct.getSceneRasterWidth()) {
-            return new Rectangle[] { new Rectangle(0,0, sourceProduct.getSceneRasterWidth(), sourceProduct.getSceneRasterHeight())};
-        }
-
         final int rasterHeight = sourceProduct.getSceneRasterHeight() - margin - margin;
         final int rasterWidth = sourceProduct.getSceneRasterWidth() - margin - margin;
+        if (rasterWidth <= 0 || rasterHeight <= 0) {
+            return new Rectangle[0];   // the margins cover the whole image
+        }
+        if (tileSize.getHeight() > rasterHeight || tileSize.getWidth() > rasterWidth) {
+            return new Rectangle[]{new Rectangle(margin, margin, rasterWidth, rasterHeight)};
+        }
 
         final Rectangle boundary = new Rectangle(margin, margin, rasterWidth, rasterHeight);
 
@@ -767,15 +778,16 @@ public final class OperatorUtils {
 
         final int gridWidth = 11;
         final int gridHeight = 11;
-        final int subSamplingX = (sceneWidth - 1) / (gridWidth - 1);
-        final int subSamplingY = (sceneHeight - 1) / (gridHeight - 1);
+        // spacing of at least one pixel (it was 0 for scenes narrower than 11 pixels: an invalid grid)
+        final double subSamplingX = Math.max(1.0, (sceneWidth - 1) / (double) (gridWidth - 1));
+        final double subSamplingY = Math.max(1.0, (sceneHeight - 1) / (double) (gridHeight - 1));
         final float[] latTiePoints = new float[gridWidth*gridHeight];
         final float[] lonTiePoints = new float[gridWidth*gridHeight];
 
         for (int i = 0; i < gridHeight; ++i) {
             for (int j = 0; j < gridWidth; ++j) {
-                latTiePoints[i*gridHeight + j] = (float)(scnProp.latMax - i*subSamplingY*delLat);
-                lonTiePoints[i*gridHeight + j] = (float)(scnProp.lonMin + j*subSamplingX*delLon);
+                latTiePoints[i*gridWidth + j] = (float)(scnProp.latMax - i*subSamplingY*delLat);
+                lonTiePoints[i*gridWidth + j] = (float)(scnProp.lonMin + j*subSamplingX*delLon);
                 //System.out.print(lonTiePoints[i*gridHeight + j]);
                 //System.out.print(" ");
             }

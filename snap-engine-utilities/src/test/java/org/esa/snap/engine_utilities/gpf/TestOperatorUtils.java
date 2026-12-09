@@ -210,4 +210,74 @@ public class TestOperatorUtils {
     public void testMultiProductBoundaryNeedsGeoCoding() {
         OperatorUtils.computeImageGeoBoundary(new Product[]{new Product("p", "t", 2, 2)}, new OperatorUtils.SceneProperties());
     }
+
+    @Test
+    public void testGetSourceBandsSkipsMissingNames() {
+        final Product product = TestUtils.createProduct("GRD", 4, 4);
+        TestUtils.createBand(product, "Amplitude_VV", 4, 4);
+        final Band[] bands = OperatorUtils.getSourceBands(product, new String[]{"Amplitude_VV", "Amplitude_XX"}, false);
+        assertEquals(1, bands.length);   // decision D2: a warning, not an exception
+    }
+
+    @Test
+    public void testAddSelectedBandsImaginaryFirstAndMismatch() {
+        final Product src = TestUtils.createProduct("SLC", 10, 10);
+        TestUtils.createBand(src, "q_VV", ProductData.TYPE_INT16, Unit.IMAGINARY, 10, 10, true);
+        TestUtils.createBand(src, "i_VV", ProductData.TYPE_INT16, Unit.REAL, 10, 10, true);
+        final Product trg = new Product("t", "t", 10, 10);
+        final Map<String, String[]> map = new HashMap<>();
+        OperatorUtils.addSelectedBands(src, null, trg, map, true, false);   // used to throw for q before i
+        assertArrayEquals(new String[]{"i_VV", "q_VV"}, map.get("Intensity_VV"));
+        // int16 I^2 + Q^2 overflows INT32
+        assertEquals(ProductData.TYPE_FLOAT32, trg.getBand("Intensity_VV").getDataType());
+
+        final Product mixed = TestUtils.createProduct("SLC", 10, 10);
+        TestUtils.createBand(mixed, "i_VV", ProductData.TYPE_FLOAT32, Unit.REAL, 10, 10, true);
+        TestUtils.createBand(mixed, "q_VH", ProductData.TYPE_FLOAT32, Unit.IMAGINARY, 10, 10, true);
+        try {
+            OperatorUtils.addSelectedBands(mixed, null, new Product("t", "t", 10, 10), new HashMap<>(), true, false);
+            fail("i_VV with q_VH is not a pair");
+        } catch (OperatorException expected) {
+            // ok
+        }
+    }
+
+    @Test
+    public void testGetAllTileRectanglesWithMargins() {
+        final Product p = new Product("p", "t", 100, 80);
+        final Rectangle[] all = OperatorUtils.getAllTileRectangles(p, new Dimension(500, 500), 10);
+        assertEquals(1, all.length);
+        assertEquals(new Rectangle(10, 10, 80, 60), all[0]);   // the margin used to be ignored here
+        assertEquals(0, OperatorUtils.getAllTileRectangles(p, new Dimension(10, 10), 50).length);
+        for (Rectangle r : OperatorUtils.getAllTileRectangles(p, new Dimension(30, 30), 5)) {
+            assertNotNull(r);
+        }
+    }
+
+    @Test
+    public void testCatchOperatorExceptionKeepsErrors() {
+        try {
+            OperatorUtils.catchOperatorException("op", new OutOfMemoryError("oom"));
+            fail();
+        } catch (OutOfMemoryError expected) {
+            // ok: was wrapped in an OperatorException
+        }
+        try {
+            OperatorUtils.catchOperatorException("op", new IllegalStateException("x"));
+            fail();
+        } catch (OperatorException e) {
+            assertEquals("x", e.getMessage());
+        }
+    }
+
+    @Test
+    public void testAddGeoCodingOnASmallScene() {
+        final Product p = new Product("p", "t", 5, 5);
+        final OperatorUtils.SceneProperties scn = new OperatorUtils.SceneProperties();
+        scn.latMin = 10; scn.latMax = 11; scn.lonMin = 20; scn.lonMax = 21;
+        scn.sceneWidth = 5; scn.sceneHeight = 5;
+        OperatorUtils.addGeoCoding(p, scn);   // subsampling used to be 0
+        assertNotNull(p.getSceneGeoCoding());
+        assertEquals(20.0, p.getSceneGeoCoding().getGeoPos(new org.esa.snap.core.datamodel.PixelPos(0.5, 0.5), null).lon, 1e-4);
+    }
 }
