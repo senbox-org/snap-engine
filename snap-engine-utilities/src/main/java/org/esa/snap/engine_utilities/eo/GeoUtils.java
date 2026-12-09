@@ -412,6 +412,16 @@ public final class GeoUtils {
                     * (sigma + C * sinSigma * (cos2SigmaM + C * cosSigma * (-1 + 2 * cos2SigmaM * cos2SigmaM)));
         } while (Math.abs(lambda - lambdaP) > VINCENTY_EPS && ++iter < VINCENTY_MAX_ITER);
 
+        if (Math.abs(lambda - lambdaP) > VINCENTY_EPS) {
+            // nearly antipodal points: Vincenty does not converge and its last iterate can be ~100 km off; the
+            // great circle on the mean sphere is within ~0.1 % there
+            if (!VINCENTY_FALLBACK_LOGGED.getAndSet(true)) {
+                org.esa.snap.core.util.SystemUtils.LOG.warning("vincenty_inverse did not converge for nearly antipodal"
+                        + " points (" + pos1 + ", " + pos2 + "); using the spherical great circle");
+            }
+            return greatCircleInverse(pos1, pos2);
+        }
+
         final double uSq = cosSqAlpha * (a * a - b * b) / (b * b);
         final double A = 1 + uSq / 16384 * (4096 + uSq * (-768 + uSq * (320 - 175 * uSq)));
         final double B = uSq / 1024 * (256 + uSq * (-128 + uSq * (74 - 47 * uSq)));
@@ -423,6 +433,28 @@ public final class GeoUtils {
         final double alpha2 = Math.atan2(cosU1 * sinLambda, -sinU1 * cosU2 + cosU1 * sinU2 * cosLambda);
         output.heading1 = normalizeHeading(alpha1 * Constants.RTOD);
         output.heading2 = normalizeHeading(alpha2 * Constants.RTOD + 180.0);
+        return output;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean VINCENTY_FALLBACK_LOGGED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** distance and headings (same conventions as {@link #vincenty_inverse}) on the sphere of mean radius (2a+b)/3 */
+    static DistanceHeading greatCircleInverse(final GeoPos pos1, final GeoPos pos2) {
+        final double r = (2 * WGS84.a + WGS84.b) / 3;
+        final double lat1 = pos1.lat * Constants.DTOR;
+        final double lat2 = pos2.lat * Constants.DTOR;
+        final double dLon = (pos2.lon - pos1.lon) * Constants.DTOR;
+        final double sinDLat = Math.sin((lat2 - lat1) / 2);
+        final double sinDLon = Math.sin(dLon / 2);
+        final double h = sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLon * sinDLon;
+        final DistanceHeading output = new DistanceHeading();
+        output.distance = 2 * r * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+        output.heading1 = normalizeHeading(Math.atan2(Math.sin(dLon) * Math.cos(lat2),
+                Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon)) * Constants.RTOD);
+        // the reverse azimuth: the heading from pos2 back to pos1
+        output.heading2 = normalizeHeading(Math.atan2(-Math.sin(dLon) * Math.cos(lat1),
+                Math.cos(lat2) * Math.sin(lat1) - Math.sin(lat2) * Math.cos(lat1) * Math.cos(dLon)) * Constants.RTOD);
         return output;
     }
 

@@ -199,7 +199,7 @@ public final class OperatorUtils {
 
         final String[] mdsPolar = new String[4];
         for (int i = 0; i < mdsPolar.length; ++i) {
-            final String polarName = absRoot.getAttributeString(AbstractMetadata.polarTags[i], "").toLowerCase();
+            final String polarName = absRoot.getAttributeString(AbstractMetadata.polarTags[i], "").toLowerCase(java.util.Locale.ROOT);
             mdsPolar[i] = "";
             if (polarName.contains("hh") || polarName.contains("hv") || polarName.contains("vh") || polarName.contains("vv")) {
                 mdsPolar[i] = polarName;
@@ -778,8 +778,9 @@ public final class OperatorUtils {
 
         final int sceneWidth = product.getSceneRasterWidth();
         final int sceneHeight = product.getSceneRasterHeight();
-        final double delLon = (scnProp.lonMax - scnProp.lonMin) / (scnProp.sceneWidth - 1);
-        final double delLat = (scnProp.latMax - scnProp.latMin) / (scnProp.sceneHeight - 1);
+        // a one-pixel-wide (or -high) scene has no spacing in that direction: 0/0 made every tie point NaN
+        final double delLon = scnProp.sceneWidth > 1 ? (scnProp.lonMax - scnProp.lonMin) / (scnProp.sceneWidth - 1) : 0;
+        final double delLat = scnProp.sceneHeight > 1 ? (scnProp.latMax - scnProp.latMin) / (scnProp.sceneHeight - 1) : 0;
 
         final int gridWidth = 11;
         final int gridHeight = 11;

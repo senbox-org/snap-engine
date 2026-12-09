@@ -112,7 +112,7 @@ public final class StackUtils {
      * Returns true if the band name contains a legacy naming suffix (_mst or _slv).
      */
     public static boolean hasLegacyNaming(final String bandName) {
-        final String lower = bandName.toLowerCase();
+        final String lower = bandName.toLowerCase(java.util.Locale.ROOT);
         return lower.contains(MST) || lower.contains(SLV);
     }
 
@@ -120,12 +120,12 @@ public final class StackUtils {
      * Returns true if the band name contains either the current or legacy reference/secondary naming.
      */
     private static boolean containsRef(final String bandName) {
-        final String lower = bandName.toLowerCase();
+        final String lower = bandName.toLowerCase(java.util.Locale.ROOT);
         return lower.contains(REF) || lower.contains(MST);
     }
 
     private static boolean containsSec(final String bandName) {
-        final String lower = bandName.toLowerCase();
+        final String lower = bandName.toLowerCase(java.util.Locale.ROOT);
         return lower.contains(SEC) || lower.contains(SLV);
     }
 
@@ -347,10 +347,10 @@ public final class StackUtils {
         }
         // Fallback: search for bands with _sec or legacy _slv suffix
         String dateSuffix = secProductName.contains("_") ?
-                secProductName.substring(secProductName.lastIndexOf('_')).toLowerCase() : "";
+                secProductName.substring(secProductName.lastIndexOf('_')).toLowerCase(java.util.Locale.ROOT) : "";
         final List<String> bandNames = new ArrayList<>();
         for(String bandName : sourceProduct.getBandNames()) {
-            final String name = bandName.toLowerCase();
+            final String name = bandName.toLowerCase(java.util.Locale.ROOT);
             if((name.contains(SEC) || name.contains(SLV)) && name.endsWith(dateSuffix)) {
                 bandNames.add(bandName);
             }
@@ -423,9 +423,9 @@ public final class StackUtils {
 
         // Fallback: check for _sec or legacy _slv in band names
         final String dateSuffix = secProductName.contains("_") ?
-                secProductName.substring(secProductName.lastIndexOf('_')).toLowerCase() : "";
+                secProductName.substring(secProductName.lastIndexOf('_')).toLowerCase(java.util.Locale.ROOT) : "";
         for(String srcBandName : sourceProduct.getBandNames()) {
-            final String name = srcBandName.toLowerCase();
+            final String name = srcBandName.toLowerCase(java.util.Locale.ROOT);
             if((name.contains(SEC) || name.contains(SLV)) && name.endsWith(dateSuffix) && srcBandName.contains(bandName)) {
                 return true;
             }

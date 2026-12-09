@@ -167,7 +167,7 @@ public class ProductFunctions {
 
         public boolean accept(final File file) {
             if (!file.isDirectory()) return false;
-            final String name = file.getName().toLowerCase();
+            final String name = file.getName().toLowerCase(java.util.Locale.ROOT);
             if (name.endsWith(DimapProductConstants.DIMAP_DATA_DIRECTORY_EXTENSION))
                 return false;
             if (name.endsWith("safe"))

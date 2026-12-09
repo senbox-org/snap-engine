@@ -84,7 +84,7 @@ class VirtualDirWrapper extends VirtualDirEx {
             }
         }
         if (inputStream == null) {
-            String key = FileUtils.getFilenameFromPath(relativePath).toLowerCase();
+            String key = FileUtils.getFilenameFromPath(relativePath).toLowerCase(java.util.Locale.ROOT);
             String path = findKeyFile(key);
             if (path == null) {
                 throw new FileNotFoundException(String.format("File %s does not exist", relativePath));
@@ -121,7 +121,7 @@ class VirtualDirWrapper extends VirtualDirEx {
             //If no identical name found, look for a name in uppercase (needed for some Deimos products on Linux)
             file = upperCaseNameInTempDir(relativePath);
             if(file == null || !Files.exists(file.toPath())) {
-                String key = FileUtils.getFilenameFromPath(relativePath).toLowerCase();
+                String key = FileUtils.getFilenameFromPath(relativePath).toLowerCase(java.util.Locale.ROOT);
                 String path = findKeyFile(key);
                 if (path == null) {
                     throw new FileNotFoundException(String.format("File %s does not exist", relativePath));
@@ -155,11 +155,11 @@ class VirtualDirWrapper extends VirtualDirEx {
         final String extension = relativePath.substring(dot);
         final int underscore = relativePath.lastIndexOf('_');
         if (underscore >= 0 && underscore < dot) {
-            final String fileName = relativePath.substring(0, underscore).toUpperCase();
+            final String fileName = relativePath.substring(0, underscore).toUpperCase(java.util.Locale.ROOT);
             final String fileSuffix = relativePath.substring(underscore, dot);
             return new File(tempDir, fileName + fileSuffix + extension);
         }
-        return new File(tempDir, relativePath.substring(0, dot).toUpperCase() + extension);
+        return new File(tempDir, relativePath.substring(0, dot).toUpperCase(java.util.Locale.ROOT) + extension);
     }
 
     private File getFileIgnoreCaseFromTempDirIfExists(String childRelativePath) throws IOException {
@@ -186,7 +186,7 @@ class VirtualDirWrapper extends VirtualDirEx {
     private File getFileInner(String path) throws IOException {
         // folders use the platform separator (the code used to force '\\', so nested paths failed on Linux/macOS)
         final String pathSeparator;
-        if (!this.wrapped.isArchive() && !this.wrapped.getBasePath().toLowerCase().endsWith("tar")) {
+        if (!this.wrapped.isArchive() && !this.wrapped.getBasePath().toLowerCase(java.util.Locale.ROOT).endsWith("tar")) {
             pathSeparator = File.separator;
             path = path.replace('/', File.separatorChar);
         } else {
@@ -239,7 +239,7 @@ class VirtualDirWrapper extends VirtualDirEx {
     private FilePathInputStream getInputStreamInner(String path) throws IOException {
         // folders use the platform separator (the code used to force '\\', so nested paths failed on Linux/macOS)
         final String pathSeparator;
-        if (!this.wrapped.isArchive() && !this.wrapped.getBasePath().toLowerCase().endsWith("tar")) {
+        if (!this.wrapped.isArchive() && !this.wrapped.getBasePath().toLowerCase(java.util.Locale.ROOT).endsWith("tar")) {
             pathSeparator = File.separator;
             path = path.replace('/', File.separatorChar);
         } else {
@@ -297,7 +297,7 @@ class VirtualDirWrapper extends VirtualDirEx {
     @Override
     public String[] listAll(Pattern...patterns) {
         String[] list = super.listAll(patterns);
-        Arrays.stream(list).forEach(item -> this.files.put(FileUtils.getFilenameFromPath(item).toLowerCase(), item));
+        Arrays.stream(list).forEach(item -> this.files.put(FileUtils.getFilenameFromPath(item).toLowerCase(java.util.Locale.ROOT), item));
         return list;
     }
 
@@ -307,7 +307,7 @@ class VirtualDirWrapper extends VirtualDirEx {
         if(!this.files.isEmpty()) {
             this.files.clear();
         }
-        Arrays.stream(list).forEach(item -> files.put(item.toLowerCase(), item));
+        Arrays.stream(list).forEach(item -> files.put(item.toLowerCase(java.util.Locale.ROOT), item));
         return list;
     }
 

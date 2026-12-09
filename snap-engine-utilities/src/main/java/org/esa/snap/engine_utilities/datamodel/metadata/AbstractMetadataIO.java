@@ -115,7 +115,7 @@ public final class AbstractMetadataIO {
                     if (product != null && metadataElem != product.getMetadataRoot()) {
                         // loading into the abstracted metadata: give the original metadata its own root (merging it
                         // into the abstracted metadata mixed and overwrote same-named entries)
-                        findAbstractedMetadata(elem.getContent(),
+                        findAbstractedMetadata(unwrapOriginalProductMetadata(elem).getContent(),
                                                AbstractMetadata.addOriginalProductMetadata(product.getMetadataRoot()));
                     } else {
                         // loading into the metadata root: the file carries the Original_Product_Metadata element
@@ -127,6 +127,24 @@ public final class AbstractMetadataIO {
             }
         }
         return true;
+    }
+
+    /**
+     * Files saved from the metadata root nest the original metadata once more
+     * ({@code <Original_Product_Metadata><Original_Product_Metadata>...}); files saved from the abstracted metadata
+     * don't. Returns the element whose content is the original metadata itself, for both layouts.
+     */
+    private static Element unwrapOriginalProductMetadata(final Element section) {
+        Element only = null;
+        for (Object o : section.getContent()) {
+            if (o instanceof Element) {
+                if (only != null) {
+                    return section;   // more than one child: the flat layout
+                }
+                only = (Element) o;
+            }
+        }
+        return only != null && only.getName().equals(AbstractMetadata.ORIGINAL_PRODUCT_METADATA) ? only : section;
     }
 
     public static boolean Load(final Product product, final MetadataElement metadataElem, final File metadataFile,
@@ -316,7 +334,7 @@ public final class AbstractMetadataIO {
         TiePointGrid lonGrid = product.getTiePointGrid(OperatorUtils.TPG_LONGITUDE);
         if (latGrid == null || lonGrid == null) {
             for (String name : addedGrids) {
-                final String lower = name.toLowerCase();
+                final String lower = name.toLowerCase(java.util.Locale.ROOT);
                 if (latGrid == null && (lower.equals("lat") || lower.startsWith("lat"))) {
                     latGrid = product.getTiePointGrid(name);
                 } else if (lonGrid == null && (lower.equals("lon") || lower.startsWith("lon"))) {

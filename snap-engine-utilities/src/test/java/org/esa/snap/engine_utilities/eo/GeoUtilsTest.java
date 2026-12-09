@@ -159,6 +159,26 @@ public class GeoUtilsTest {
     }
 
     @Test
+    public void testVincentyNearlyAntipodalFallsBackToTheGreatCircle() {
+        // Vincenty does not converge here; its last iterate was 19,903,593 m (100 km short) with heading 270
+        final GeoUtils.DistanceHeading antipodal = GeoUtils.vincenty_inverse(new GeoPos(0, 0), new GeoPos(0, 180));
+        assertEquals(20003931.5, antipodal.distance, 0.002 * 20003931.5);
+        final GeoUtils.DistanceHeading near = GeoUtils.vincenty_inverse(new GeoPos(0, 0), new GeoPos(0.2, 179.5));
+        org.junit.Assert.assertTrue(near.distance > 19.9e6 && near.distance < 20.02e6);
+        org.junit.Assert.assertTrue(near.heading1 >= 0 && near.heading1 < 360);
+        org.junit.Assert.assertTrue(near.heading2 >= 0 && near.heading2 < 360);
+
+        // the fallback agrees with Vincenty where both apply (to the sphere/ellipsoid difference)
+        final GeoPos a = new GeoPos(-37.95, 144.42);
+        final GeoPos b = new GeoPos(51.5, -0.12);
+        final GeoUtils.DistanceHeading v = GeoUtils.vincenty_inverse(a, b);
+        final GeoUtils.DistanceHeading g = GeoUtils.greatCircleInverse(a, b);
+        assertEquals(v.distance, g.distance, 0.005 * v.distance);
+        assertEquals(v.heading1, g.heading1, 1.0);
+        assertEquals(v.heading2, g.heading2, 1.0);
+    }
+
+    @Test
     public void testComputeAccurateXYZConverges() {
         // a satellite 700 km above the equator moving north; look to the east
         final org.esa.snap.engine_utilities.datamodel.Orbits.OrbitVector sat =

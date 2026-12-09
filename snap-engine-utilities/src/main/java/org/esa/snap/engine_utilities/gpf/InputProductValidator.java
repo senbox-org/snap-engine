@@ -133,9 +133,9 @@ public class InputProductValidator {
     }
 
     public void checkMission(final String[] validMissions) throws OperatorException {
-        final String mission = absRoot.getAttributeString(AbstractMetadata.MISSION, "").toUpperCase();
+        final String mission = absRoot.getAttributeString(AbstractMetadata.MISSION, "").toUpperCase(java.util.Locale.ROOT);
         for (String validMission : validMissions) {
-            if (mission.startsWith(validMission.toUpperCase()))
+            if (mission.startsWith(validMission.toUpperCase(java.util.Locale.ROOT)))
                 return;
         }
         throw new OperatorException(mission + " is not a valid mission from: " + StringUtils.arrayToString(validMissions, ","));

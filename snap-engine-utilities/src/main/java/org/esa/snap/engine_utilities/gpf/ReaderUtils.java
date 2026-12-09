@@ -365,7 +365,7 @@ public final class ReaderUtils {
     public static ProductData.UTC getTime(final MetadataElement elem, final String tag, final DateFormat timeFormat) {
         if (elem == null)
             return AbstractMetadata.noMetadataUTC();
-        final String timeStr = createValidUTCString(elem.getAttributeString(tag, " ").toUpperCase(),
+        final String timeStr = createValidUTCString(elem.getAttributeString(tag, " ").toUpperCase(java.util.Locale.ROOT),
                 new char[]{':', '.', '-', '+'}, ' ').trim();   // '+': keep positive UTC offsets
         return AbstractMetadata.parseUTC(timeStr, timeFormat);
     }

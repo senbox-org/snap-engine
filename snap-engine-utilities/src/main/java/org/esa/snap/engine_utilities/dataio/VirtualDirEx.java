@@ -197,7 +197,7 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
         String[] entries = list("");
         if (entries != null) {
             for (String entry : entries) {
-                if (entry.toLowerCase().contains(pattern)) {
+                if (entry.toLowerCase(java.util.Locale.ROOT).contains(pattern)) {
                     found = entry;
                     break;
                 }
@@ -216,7 +216,7 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
         List<String> found = null;
         String[] entries = listAll();
         if (entries != null) {
-            found = Arrays.stream(entries).filter(e -> e.toLowerCase().contains(pattern)).collect(Collectors.toList());
+            found = Arrays.stream(entries).filter(e -> e.toLowerCase(java.util.Locale.ROOT).contains(pattern)).collect(Collectors.toList());
         }
         return found != null ? found.toArray(new String[0]) : null;
     }

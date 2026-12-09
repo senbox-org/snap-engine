@@ -288,5 +288,14 @@ public class TestOperatorUtils {
         OperatorUtils.addGeoCoding(p, scn);   // subsampling used to be 0
         assertNotNull(p.getSceneGeoCoding());
         assertEquals(20.0, p.getSceneGeoCoding().getGeoPos(new org.esa.snap.core.datamodel.PixelPos(0.5, 0.5), null).lon, 1e-4);
+
+        // one pixel wide: no NaN tie points (0/0 spacing)
+        final Product line = new Product("line", "t", 1, 5);
+        scn.sceneWidth = 1;
+        OperatorUtils.addGeoCoding(line, scn);
+        final org.esa.snap.core.datamodel.GeoPos pos =
+                line.getSceneGeoCoding().getGeoPos(new org.esa.snap.core.datamodel.PixelPos(0.5, 0.5), null);
+        assertEquals(20.0, pos.lon, 1e-4);
+        assertEquals(11.0, pos.lat, 1e-4);
     }
 }

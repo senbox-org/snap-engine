@@ -490,7 +490,7 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
             try (ZipFile zip = zipFile) {
                 ZipEntry zipEntry = zip.getEntry(baseName);
                 if (zipEntry == null) {
-                    zipEntry = zip.getEntry(baseName.toLowerCase());
+                    zipEntry = zip.getEntry(baseName.toLowerCase(java.util.Locale.ROOT));
                     if (zipEntry == null) {
                         final String folderName = FileUtils.getFilenameWithoutExtension(dataFile.getName());
                         zipEntry = zip.getEntry(folderName + '/' + localFile.getName());

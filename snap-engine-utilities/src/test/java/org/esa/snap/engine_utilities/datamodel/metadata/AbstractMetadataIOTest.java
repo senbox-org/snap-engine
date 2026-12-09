@@ -86,6 +86,22 @@ public class AbstractMetadataIOTest {
         assertEquals("ORIG", AbstractMetadata.getOriginalProductMetadata(product).getAttributeString("PRODUCT"));
     }
 
+    /** a file saved from the metadata root, loaded into the abstracted metadata (generic/ImageIO/PolSARPro readers) */
+    @Test
+    public void testNestedOriginalMetadataIsNotNestedTwice() throws Exception {
+        final File file = new File(tmp.getRoot(), "metadata.xml");
+        Files.write(file.toPath(), ("<Metadata>"
+                + "<Abstracted_Metadata><attrib name=\"PRODUCT\" value=\"ABS\" type=\"" + ProductData.TYPE_ASCII + "\"/></Abstracted_Metadata>"
+                + "<Original_Product_Metadata><Original_Product_Metadata><annotation><attrib name=\"x\" value=\"1\" type=\"" + ProductData.TYPE_ASCII + "\"/></annotation></Original_Product_Metadata></Original_Product_Metadata>"
+                + "</Metadata>").getBytes(StandardCharsets.UTF_8));
+        final Product product = new Product("p", "t", 4, 4);
+        final MetadataElement abs = new MetadataElement(AbstractMetadata.ABSTRACT_METADATA_ROOT);
+        AbstractMetadataIO.Load(product, abs, file);
+        final MetadataElement orig = AbstractMetadata.getOriginalProductMetadata(product);
+        assertNotNull(orig.getElement("annotation"));
+        assertNull(orig.getElement(AbstractMetadata.ORIGINAL_PRODUCT_METADATA));
+    }
+
     /** microwave-toolbox's calibration tests load a whole metadata file into the product's metadata root */
     @Test
     public void testLoadIntoTheMetadataRoot() throws Exception {
