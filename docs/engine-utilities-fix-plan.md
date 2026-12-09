@@ -271,6 +271,10 @@ P1 2 d, P2 2-3 d, P3 4-5 d, P4 4 d, P5 2-3 d, P6 3 d, P7 3 d → **about 4 weeks
     - `compareProducts` now compares every band at nine windows, including the corners (P1d), and finds e.g. Freeman_dbl_r at (0,0) 60.98 vs 60.33 expected.
     - The old check looked only at band 0 in one window at (40,40).
     - Decomposition uses none of the changed edge code, so the expected files' border pixels need a look: regenerate them or accept them.
+    - **Corrected in round 3: wrong; this branch caused it.** `QuadPolProcessor.computeSpanMinMax` calls `OperatorUtils.getAllTileRectangles` with margin 25.
+      - This branch had made that call return the margin-reduced rectangle for images smaller than a tile: `[25,25,49,57]` instead of `[0,0,99,107]` for the 99×107 test image.
+      - That changed the span min/max that `DecompositionBase.scaleDb` clamps to.
+      - Master's behaviour is restored (see round 3), and the expected files stay as they are.
   - **Test{RangeDoppler,EllipsoidCorrectionRD,GeolocationGrid}Op.testProcessAllALOS:**
     - `ArrayIndexOutOfBoundsException` in `AlosPalsarProductDirectory.readTiePointGridRasterData:695` (microwave sar-io) while subsetting an ALOS product.
     - The harness now uses the right reader for each file (P6i); it used to reuse the first file's reader and skip this product.
@@ -286,3 +290,81 @@ P1 2 d, P2 2-3 d, P3 4-5 d, P4 4 d, P5 2-3 d, P6 3 d, P7 3 d → **about 4 weeks
     - TestClassifcationOp passes.
     - Still open: Freeman and Yamaguchi only.
   - **Minor, pre-existing, not changed:** `TestUtils.initAuxData` calls `propFile.toFile()`. That throws `UnsupportedOperationException` when the module base path is inside a jar (zipfs). The trace is printed and setup continues.
+
+### 2026-12-09: review round 3 (5 reviewers) and its fixes
+
+Commits 886d71d9a4..dca50a9982. Every fix comes with a test; the archive tests were also run against the previous code, where they fail.
+
+**Fixed: blocker and majors**
+- **BLOCKER, downloads were repeated on every call:**
+  - A download that succeeded but gave an unusable archive (or a tile the reader can't open) was fetched again on every call. Land cover calls once per pixel.
+  - Now any attempt that ends without a content file blocks retries for 60 s (`findFile`).
+- **MAJOR, security, redirects:** `openFollowingRedirects` followed http redirects to `file:`, `jar:` and `ftp:`. A `file://host` redirect leaks NTLM credentials on Windows. Only http(s) targets are allowed now.
+- **MAJOR, `getAllTileRectangles` (introduced by this branch):** it changed decomposition output for every image under 306 px. Master's whole-image result for images smaller than a tile is restored.
+- **MAJOR, `TestUtils.valuesEqual`:** -Inf equalled any number through the infinite relative tolerance. An infinity now equals only itself.
+- **MAJOR, `AbstractVirtualPath`:**
+  - Use after close leaked a temp folder (same bug as `VirtualDirTgz` in round 2).
+  - Its copies, including directory subtrees and VirtualDirEx's inner tar, had no extraction limits. They now count against `ExtractionLimits`.
+- **MAJOR, `VirtualDirTgz`:** the entry index was unbounded, so probing a crafted archive could exhaust the heap. It now counts entries against `maxEntries`.
+- **MAJOR, `PathUtils.resolveWithin`:** an `InvalidPathException` (Windows `a:b`, `<`) escaped as an unchecked exception. It is now an IOException.
+- **MAJOR, test gaps:**
+  - The new TestProcessorTest covers the reader per file, format, maxIteration, subset size, `hasData` and RecursiveProcessor disposal.
+  - Tar-path limit tests added.
+
+**Fixed: minors**
+- `TestProcessor`:
+  - The subset size check can now fire.
+  - A reader is closed when reading fails, and the operator is disposed.
+  - One shutdown hook for all subsets.
+  - An unknown `format` skips the test; before, it processed every product with another reader (pre-existing).
+- `TestUtils`:
+  - `isAllNoData` uses the geophysical no-data value.
+  - No NPE in the geocoding warning for in-memory products.
+- Downloads:
+  - Only HTTP 404/410 count as "not on the server".
+  - The `remote_contentVersion.txt` copy is never reused.
+  - The extracted cache file is refreshed when the archive is newer.
+  - The cache folder name includes a hash of the content folder path.
+  - The tests clean up the cache folders they create.
+- `VirtualDirTgz`:
+  - A damaged compressed header is an error, not a plain tar.
+  - The archive is closed when opening fails.
+  - A closed instance no longer lists or probes.
+- `Locale.ROOT` for every case conversion in the module.
+- `AbstractMetadataIO`: a nested original-metadata section loaded into the abstracted metadata is no longer nested twice.
+- `addGeoCoding`: no NaN tie points for a 1-pixel-wide scene.
+- `vincenty_inverse`: when it doesn't converge (nearly antipodal), it falls back to the spherical great circle and logs it once.
+
+**Recorded, not changed (minor)**
+- **ZipUtils:**
+  - `unz*.part` files from a killed JVM stay behind. microwave `PrareOrbitReader` takes `listFiles()[0]` and could pick one up.
+  - A same-size file from another archive version is kept.
+  - Entries that differ only in case are a collision on Windows.
+- **VirtualDirTgz:**
+  - A failed extraction into a folder from `makeLocalTempFolder()` is not cleaned up.
+  - `isCompressed()` is false for plain `.tar`.
+- **VirtualDirWrapper:** the `findKeyFile` index can stay partial after a filtered `listAll`.
+- **AbstractMetadata:**
+  - `parseUTC(text, format)` tries ISO first.
+  - Offsets outside the ISO forms are ignored.
+  - ISO leap seconds give no-metadata.
+  - `patchMissingMetadata` overwrites a newer metadata version.
+  - `setAttribute(double)` and `setAttribute(int)` don't widen consistently.
+  - An orbit vector without `time` throws.
+  - The caller's `DateFormat` is used without a copy.
+- **AbstractMetadataIO:**
+  - Numeric loads narrow without a warning.
+  - A bad tie-point number aborts the load.
+  - Tie-point grids use offset 0 (pre-existing).
+- **TestUtils:**
+  - The pixel and metadata comparisons have no absolute tolerance near zero.
+  - `compareProducts(target, path, …)` doesn't compare the band count.
+  - `compareMetadata` checks only the top level.
+- **Downloads:** a remote version update is not picked up while the archive exists (pre-existing). A caller can wait up to ~60 s when offline.
+- **Others:**
+  - `InputProductValidator.checkIfSourceBandsMatch` uses `getAttributeString` without a default.
+  - `checkMission` throws an NPE when there is no abstracted metadata.
+  - In `StackUtils`, the `isSecondaryBand` fallback for names without `_` is too broad.
+  - The `VectorUtils` label format changed: space-padded instead of zero-padded.
+  - `XMLSupport.SaveXML` writes in the platform charset (pre-existing).
+  - A `TileGeoreferencing` caching failure logs SEVERE once per tile.
