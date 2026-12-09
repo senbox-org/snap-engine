@@ -22,8 +22,14 @@ import org.esa.snap.core.datamodel.ProductData;
 import java.text.DateFormat;
 
 /**
+ * @deprecated not used outside this module and parallel to
+ * {@link org.esa.snap.engine_utilities.datamodel.AbstractMetadata}, which every reader and operator uses; it will
+ * be removed. (Its metadata version and layout differ from that class: SAR attributes live in a SAR_Metadata
+ * sub-element here, flat at the root there.)
+ * <p>
  * Creates a generic interface to metadata specific to a band
  */
+@Deprecated(forRemoval = true)
 public final class AbstractMetadataBand {
 
 

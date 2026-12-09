@@ -17,6 +17,7 @@ package org.esa.snap.engine_utilities.datamodel.metadata;
 
 import org.esa.snap.core.datamodel.MetadataAttribute;
 import org.esa.snap.core.datamodel.MetadataElement;
+import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.util.SystemUtils;
 
@@ -25,8 +26,14 @@ import java.text.ParseException;
 import java.util.logging.Logger;
 
 /**
+ * @deprecated not used outside this module and parallel to
+ * {@link org.esa.snap.engine_utilities.datamodel.AbstractMetadata}, which every reader and operator uses; it will
+ * be removed. (Its metadata version and layout differ from that class: SAR attributes live in a SAR_Metadata
+ * sub-element here, flat at the root there.)
+ * <p>
  * Base AbstractMetadata
  */
+@Deprecated(forRemoval = true)
 public abstract class AbstractMetadataBase {
 
     protected MetadataElement absRoot;
@@ -66,15 +73,26 @@ public abstract class AbstractMetadataBase {
         if (isCurrentVersion())
             return;
 
-        final MetadataElement tmpElem = new MetadataElement("tmp");
-        final MetadataElement completeMetadata = addAbstractedMetadataHeader(tmpElem);
+        // addAbstractedMetadataHeader assigns the absRoot field: building the temporary header used to leave this
+        // instance reading and writing the detached temporary tree instead of the product's metadata
+        final MetadataElement productRoot = absRoot;
+        final Product product = abstractedMetadata.getProduct();
+        final boolean wasModified = product != null && product.isModified();
+        try {
+            final MetadataElement tmpElem = new MetadataElement("tmp");
+            final MetadataElement completeMetadata = addAbstractedMetadataHeader(tmpElem);
 
-        final MetadataAttribute[] attribs = completeMetadata.getAttributes();
-        for (MetadataAttribute at : attribs) {
-            if (!abstractedMetadata.containsAttribute(at.getName())) {
-                abstractedMetadata.addAttribute(at);
-                abstractedMetadata.getProduct().setModified(false);
+            for (MetadataAttribute at : completeMetadata.getAttributes()) {
+                if (!abstractedMetadata.containsAttribute(at.getName())) {
+                    completeMetadata.removeAttribute(at);
+                    abstractedMetadata.addAttribute(at);
+                }
             }
+        } finally {
+            absRoot = productRoot;
+        }
+        if (product != null) {
+            product.setModified(wasModified);   // keep the user's unsaved-changes state
         }
     }
 
