@@ -245,10 +245,19 @@ public class TestOperatorUtils {
     @Test
     public void testGetAllTileRectanglesWithMargins() {
         final Product p = new Product("p", "t", 100, 80);
+        // smaller than a tile: the whole image, margins included (as on master: the polarimetric span min/max of
+        // small images and subsets depends on it)
         final Rectangle[] all = OperatorUtils.getAllTileRectangles(p, new Dimension(500, 500), 10);
         assertEquals(1, all.length);
-        assertEquals(new Rectangle(10, 10, 80, 60), all[0]);   // the margin used to be ignored here
-        assertEquals(1, OperatorUtils.getAllTileRectangles(p, new Dimension(10, 10), 50).length);   // whole image
+        assertEquals(new Rectangle(0, 0, 100, 80), all[0]);
+        assertArrayEquals(new Rectangle[]{new Rectangle(0, 0, 100, 80)},
+                          OperatorUtils.getAllTileRectangles(p, new Dimension(256, 256), 25));
+        // margins covering the whole image: one whole-image tile, not an empty or negative one
+        assertArrayEquals(new Rectangle[]{new Rectangle(0, 0, 100, 80)},
+                          OperatorUtils.getAllTileRectangles(p, new Dimension(10, 10), 50));
+        // otherwise the margin is left out
+        final Rectangle[] tiles = OperatorUtils.getAllTileRectangles(p, new Dimension(40, 40), 10);
+        assertEquals(new Rectangle(10, 10, 40, 40), tiles[0]);
         for (Rectangle r : OperatorUtils.getAllTileRectangles(p, new Dimension(30, 30), 5)) {
             assertNotNull(r);
         }

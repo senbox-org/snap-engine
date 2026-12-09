@@ -660,14 +660,18 @@ public final class OperatorUtils {
     public static Rectangle[] getAllTileRectangles(final Product sourceProduct, final Dimension tileSize,
                                                    final int margin) {
 
-        final int rasterHeight = sourceProduct.getSceneRasterHeight() - margin - margin;
-        final int rasterWidth = sourceProduct.getSceneRasterWidth() - margin - margin;
-        if (rasterWidth <= 0 || rasterHeight <= 0) {
-            // the margins cover the whole image: one tile with all of it, as for any image smaller than a tile
-            return new Rectangle[]{new Rectangle(0, 0, sourceProduct.getSceneRasterWidth(), sourceProduct.getSceneRasterHeight())};
+        final int width = sourceProduct.getSceneRasterWidth();
+        final int height = sourceProduct.getSceneRasterHeight();
+        // an image smaller than one tile is used whole, margins included (as always: statistics such as the
+        // polarimetric span min/max of small images and subsets depend on it)
+        if (tileSize.getHeight() > height || tileSize.getWidth() > width) {
+            return new Rectangle[]{new Rectangle(0, 0, width, height)};
         }
-        if (tileSize.getHeight() > rasterHeight || tileSize.getWidth() > rasterWidth) {
-            return new Rectangle[]{new Rectangle(margin, margin, rasterWidth, rasterHeight)};
+        final int rasterHeight = height - margin - margin;
+        final int rasterWidth = width - margin - margin;
+        if (rasterWidth <= 0 || rasterHeight <= 0) {
+            // the margins cover the whole image: one tile with all of it (used to be an empty or negative boundary)
+            return new Rectangle[]{new Rectangle(0, 0, width, height)};
         }
 
         final Rectangle boundary = new Rectangle(margin, margin, rasterWidth, rasterHeight);
