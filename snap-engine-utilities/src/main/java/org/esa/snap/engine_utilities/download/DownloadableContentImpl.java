@@ -59,9 +59,8 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
 
     private File localFile;
     private final File localZipFile;
-    private boolean localFileExists = false;
+    private boolean localFileExists = false;   // as found by the last attempt
     private boolean remoteFileExists = true;
-    private boolean errorInLocalFile = false;
     private volatile DownloadableFile contentFile = null;
     private FtpDownloader ftp = null;
     private Map<String, Long> fileSizeMap = null;
@@ -101,11 +100,14 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
 
     public final DownloadableFile getContentFile() throws IOException {
         if (contentFile == null) {
-            if (!remoteFileExists && !localFileExists)
-                return null;
-            findFile();
+            findFile();   // cheap while a recent attempt failed (see RETRY_DELAY_MS)
         }
         return contentFile;
+    }
+
+    /** for tests: as if {@link #RETRY_DELAY_MS} had passed since the last failed attempt */
+    synchronized void forgetFailedAttempt() {
+        lastFailedAttempt = 0;
     }
 
     public String getFileName() {
@@ -152,53 +154,44 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
         return FOLDER_LOCKS.computeIfAbsent(folder.getAbsolutePath(), k -> new Object());
     }
 
+    /**
+     * Fetches the remote version list into a temporary file of its own (no lock is held during the network request:
+     * with a stalled network the tiles of one folder used to wait for each other, up to 90 s each) and compares it
+     * with the recorded local version.
+     */
     private boolean checkForNewRemoteHttpFile(final URL remoteURL, final File localZipFile) throws IOException {
-        // every instance using this folder shares remote_contentVersion.txt: one at a time
-        synchronized (folderLock(localZipFile.getParentFile())) {
-            return checkForNewRemoteHttpFileLocked(remoteURL, localZipFile);
+        final File folder = localZipFile.getAbsoluteFile().getParentFile();
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            throw new IOException("Unable to create " + folder);
         }
-    }
-
-    private boolean checkForNewRemoteHttpFileLocked(final URL remoteURL, final File localZipFile) throws IOException {
-
-        final File remoteVersionFile = new File(localZipFile.getParent(), "remote_"+versionFileName);
-        // a copy left over from an interrupted run must not be taken for the current remote version
-        Files.deleteIfExists(remoteVersionFile.toPath());
+        final File remoteVersionFile = File.createTempFile("remote_", ".txt", folder);
         try {
-            downloadFile(new URL(remoteURL.toString() + remoteVersionFile.getName()), remoteVersionFile);
-        } catch (Exception e) {
-            // remote version file not found
-            // continue
-        }
-
-        boolean newVersion = true;
-        try {
-            if(remoteVersionFile.exists()) {
-                final PropertyMap remoteVersionMap = new DefaultPropertyMap();
-                remoteVersionMap.load(remoteVersionFile.toPath());
-    
-                remoteVersion = remoteVersionMap.getPropertyInt(localZipFile.getName());
-    
-                final File localVersionFile = new File(localZipFile.getParent(), versionFileName);
-                if(localVersionFile.exists()) {
-    
-                    final PropertyMap localVersionMap = new DefaultPropertyMap();
-                    localVersionMap.load(localVersionFile.toPath());
-    
-                    int localVersion = localVersionMap.getPropertyInt(localZipFile.getName());
-    
-                    // the recorded version only counts while the archive is still there (it may have been discarded as
-                    // unreadable, renamed to *.corrupt or deleted by the user)
-                    if(remoteVersion != 0 && localVersion != 0 && remoteVersion == localVersion && localZipFile.isFile()) {
-                        newVersion = false;
-                    }
-                }
+            try {
+                downloadTo(new URL(remoteURL.toString() + "remote_" + versionFileName), remoteVersionFile);
+            } catch (Exception e) {
+                // no remote version list: treat the archive as new
+                return true;
             }
+            final PropertyMap remoteVersionMap = new DefaultPropertyMap();
+            remoteVersionMap.load(remoteVersionFile.toPath());
+            remoteVersion = remoteVersionMap.getPropertyInt(localZipFile.getName());
+
+            final int localVersion;
+            synchronized (folderLock(folder)) {   // saveNewVersion writes it under the same lock
+                final File localVersionFile = new File(folder, versionFileName);
+                if (!localVersionFile.exists()) {
+                    return true;
+                }
+                final PropertyMap localVersionMap = new DefaultPropertyMap();
+                localVersionMap.load(localVersionFile.toPath());
+                localVersion = localVersionMap.getPropertyInt(localZipFile.getName());
+            }
+            // the recorded version only counts while the archive is still there (it may have been discarded as
+            // unreadable, renamed to *.corrupt or deleted by the user)
+            return !(remoteVersion != 0 && localVersion != 0 && remoteVersion == localVersion && localZipFile.isFile());
         } finally {
             Files.deleteIfExists(remoteVersionFile.toPath());
         }
-
-        return newVersion;
     }
 
     private void saveNewVersion(final File localZipFile) throws IOException {
@@ -229,35 +222,28 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
             return;
         }
         try {
-
-            if (!localFileExists && !errorInLocalFile) {
-                localFileExists = findLocalFile();
-            }
+            // the local folder first, on every attempt: another instance (or the user) may have put the file there
+            // since the last one failed
+            localFileExists = findLocalFile();
             if (localFileExists) {
                 getLocalFile();
-            } else if (remoteFileExists) {
-                if (getRemoteFile()) {
-                    getLocalFile();
-                }
             }
-            if (contentFile != null) {
-                errorInLocalFile = false;
-            } else {
-                if (!remoteFileExists && localFileExists) {
-                    SystemUtils.LOG.warning("Unable to read product " + localFile.getAbsolutePath());
-                }
-                localFileExists = false;
-                errorInLocalFile = true;
-                lastFailedAttempt = System.currentTimeMillis();
+            if (contentFile == null && remoteFileExists && getRemoteFile()) {
+                getLocalFile();
+            }
+            if (contentFile == null && !remoteFileExists && localFileExists) {
+                SystemUtils.LOG.warning("Unable to read product " + localFile.getAbsolutePath());
             }
         } catch (Exception e) {
             SystemUtils.LOG.warning(e.getMessage());
             contentFile = null;
-            localFileExists = false;
-            errorInLocalFile = true;
-            lastFailedAttempt = System.currentTimeMillis();
             if (unrecoverableError) {
                 throw new IOException(e);
+            }
+        } finally {
+            if (contentFile == null) {
+                // also after an Error (e.g. OutOfMemoryError from a reader): retried in a minute, not per pixel
+                lastFailedAttempt = System.currentTimeMillis();
             }
         }
     }
@@ -301,7 +287,11 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
      * @throws java.io.IOException if an I/O error occurs
      */
     static File downloadFile(final URL fileUrl, final File localZipFile) throws IOException {
-        final File outputFile = new File(localZipFile.getParentFile(), new File(fileUrl.getFile()).getName());
+        return downloadTo(fileUrl, new File(localZipFile.getParentFile(), new File(fileUrl.getFile()).getName()));
+    }
+
+    /** downloads to exactly {@code outputFile} (see {@link #downloadFile}) */
+    static File downloadTo(final URL fileUrl, final File outputFile) throws IOException {
         final File outputDir = outputFile.getParentFile();
         if (!outputDir.exists() && !outputDir.mkdirs()) {
             SystemUtils.LOG.severe("Unable to create folders in " + outputDir);
@@ -314,7 +304,7 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
         final StatusProgressMonitor pm = new StatusProgressMonitor(StatusProgressMonitor.TYPE.DATA_TRANSFER);
         boolean complete = false;
         try {
-            pm.beginTask("Downloading " + localZipFile.getName() + "... ",
+            pm.beginTask("Downloading " + outputFile.getName() + "... ",
                     contentLength > 0 && contentLength <= Integer.MAX_VALUE ? (int) contentLength : ProgressMonitor.UNKNOWN);
             long received = 0;
             try (InputStream is = new BufferedInputStream(urlConnection.getInputStream());

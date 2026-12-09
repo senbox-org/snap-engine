@@ -257,7 +257,50 @@ public class DownloadableContentTest {
             assertNull(content.getContentFile());
         }
         assertEquals(1, tileRequests.get());
-        assertEquals("the remote version was fetched once per call", 1, versionRequests.get());
+        assertEquals("the remote version is fetched once, not once per call", 1, versionRequests.get());
+    }
+
+    @Test
+    public void testRetryAfterTheDelayDownloads() throws Exception {
+        final File dir = contentFolder("auxRetry");
+        tileStatus = 500;
+        final Content content = new Content(new File(dir, "tile.dat"), new URL(base + "/data/"));
+        assertNull(content.getContentFile());
+        tileStatus = 200;
+        final int before = tileRequests.get();
+        assertNull("within the delay: no new request", content.getContentFile());
+        assertEquals(before, tileRequests.get());
+        content.forgetFailedAttempt();
+        assertNotNull(content.getContentFile());
+        assertEquals(before + 1, tileRequests.get());
+    }
+
+    @Test
+    public void testFailedInstancePicksUpAFileDownloadedByAnother() throws Exception {
+        final File dir = contentFolder("auxShared");
+        final File local = new File(dir, "tile.dat");
+        tileStatus = 500;
+        final Content first = new Content(local, new URL(base + "/data/"));
+        assertNull(first.getContentFile());
+
+        tileStatus = 200;
+        assertNotNull("another instance downloads the tile into the shared folder",
+                      new Content(local, new URL(base + "/data/")).getContentFile());
+        final int requests = tileRequests.get();
+        first.forgetFailedAttempt();
+        assertNotNull("used to stay null: the failed instance never looked at the folder again", first.getContentFile());
+        assertEquals("taken from the folder, not downloaded again", requests, tileRequests.get());
+    }
+
+    @Test
+    public void testOfflineInstancePicksUpAnInstalledArchive() throws Exception {
+        final File dir = contentFolder("auxOffline");
+        final File local = new File(dir, "tile.dat");
+        final Content content = new Content(local, null);
+        assertNull(content.getContentFile());
+        Files.write(new File(dir, "tile.zip").toPath(), zip("tile.dat", "TILE"));   // the user installs it
+        content.forgetFailedAttempt();
+        assertNotNull(content.getContentFile());
     }
 
     @Test
