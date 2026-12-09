@@ -300,7 +300,7 @@ public class RasterUtils {
         final GeoPos geoPos = new GeoPos();
 
         // top
-        for (int x = 1; x < width; x++) {
+        for (int x = 0; x < width; x++) {
             geoPos.setLocation(latitudes[x], longitudes[x]);
             if (!geoPos.isValid()) {
                 return true;
@@ -308,7 +308,7 @@ public class RasterUtils {
         }
 
         // left
-        for (int y = 1; y < height; y++) {
+        for (int y = 0; y < height; y++) {
             final int index = y * width;
             geoPos.setLocation(latitudes[index], longitudes[index]);
             if (!geoPos.isValid()) {
@@ -318,7 +318,7 @@ public class RasterUtils {
 
         // bottom
         int lineOffset = (height - 1) * width;
-        for (int x = 1; x < width; x++) {
+        for (int x = 0; x < width; x++) {
             final int index = lineOffset + x;
             geoPos.setLocation(latitudes[index], longitudes[index]);
             if (!geoPos.isValid()) {
@@ -327,7 +327,7 @@ public class RasterUtils {
         }
 
         // right
-        for (int y = 1; y < height; y++) {
+        for (int y = 0; y < height; y++) {
             final int index = y * width + width - 1;
             geoPos.setLocation(latitudes[index], longitudes[index]);
             if (!geoPos.isValid()) {

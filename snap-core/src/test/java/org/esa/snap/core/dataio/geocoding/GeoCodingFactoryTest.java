@@ -150,14 +150,13 @@ public class GeoCodingFactoryTest {
     // @todo 2 tb/tb add test for ComponentGeoCoding createPixelGeoCoding(double[] latitudes, double[] longitudes, int rasterWidth, int rasterHeight)
 
     @Test
-    @STTM("SNAP-1642")
+    @STTM("SNAP-1642,SNAP-4401")
     public void testCreateTiePointGeoCoding() throws IOException {
         final Product product = mock(Product.class);
         when(product.getSceneRasterWidth()).thenReturn(65);
         when(product.getSceneRasterHeight()).thenReturn(65);
 
         final TiePointGrid longitudeTiePoints = mock(TiePointGrid.class);
-
         when(longitudeTiePoints.getRasterWidth()).thenReturn(65);
         when(longitudeTiePoints.getRasterHeight()).thenReturn(65);
         when(longitudeTiePoints.getGridWidth()).thenReturn(5);
@@ -166,14 +165,18 @@ public class GeoCodingFactoryTest {
         when(longitudeTiePoints.getSubSamplingY()).thenReturn(16.0);
         when(longitudeTiePoints.getOffsetX()).thenReturn(0.5);
         when(longitudeTiePoints.getOffsetY()).thenReturn(0.5);
+        when(longitudeTiePoints.getScalingFactor()).thenReturn(1.0);
 
         final ProductData lonProductData = ProductData.createInstance(MER_RR_LON_FLOAT);
         when(longitudeTiePoints.getGridData()).thenReturn(lonProductData);
         when(longitudeTiePoints.getProduct()).thenReturn(product);
 
         final TiePointGrid latitudeTiePoints = mock(TiePointGrid.class);
+        when(latitudeTiePoints.getScalingFactor()).thenReturn(1.0);
         final ProductData latProductData = ProductData.createInstance(MER_RR_LAT_FLOAT);
         when(latitudeTiePoints.getGridData()).thenReturn(latProductData);
+        when(latitudeTiePoints.getGridWidth()).thenReturn(5);
+        when(latitudeTiePoints.getGridHeight()).thenReturn(5);
 
         final ComponentGeoCoding geoCoding =  GeoCodingFactory.createTiePointGeoCoding(latitudeTiePoints, longitudeTiePoints);
         assertNotNull(geoCoding);

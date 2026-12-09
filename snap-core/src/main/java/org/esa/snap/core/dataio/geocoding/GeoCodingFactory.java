@@ -12,6 +12,7 @@ import org.esa.snap.core.util.ProductUtils;
 import org.esa.snap.core.util.math.MathUtils;
 import org.esa.snap.runtime.Config;
 import org.geotools.referencing.datum.DefaultEllipsoid;
+import org.jspecify.annotations.NonNull;
 
 import javax.media.jai.Interpolation;
 import javax.media.jai.operator.CropDescriptor;
@@ -69,25 +70,12 @@ public class GeoCodingFactory {
         longitude.loadRasterData();
         latitude.loadRasterData();
 
+        final double[] longitudes = scaleToDouble(longitude);
+        final double[] latitudes = scaleToDouble(latitude) ;
+
         final int gridWidth = longitude.getGridWidth();
         final int gridHeight = longitude.getGridHeight();
-        final int size = gridWidth * gridHeight;
 
-        final ProductData lonGridData = longitude.getGridData();
-        final ProductData latGridData = latitude.getGridData();
-        final float[] lonFloats = (float[]) lonGridData.getElems();
-        final float[] latFloats = (float[]) latGridData.getElems();
-        final double[] longitudes = new double[size];
-        final double[] latitudes = new double[size];
-        for (int i = 0; i < size; i++) {
-            longitudes[i] = lonFloats[i];
-            latitudes[i] = latFloats[i];
-        }
-
-        /*
-        final double[] longitudes = longitude.readPixels(0, 0, gridWidth, gridHeight, new double[size]);
-        final double[] latitudes = latitude.readPixels(0, 0, gridWidth, gridHeight, new double[size]);
-*/
         double rasterResolutionInKm = estimateGroundResolutionInKm(latitudes, longitudes, gridWidth, gridHeight);
         rasterResolutionInKm = rasterResolutionInKm / longitude.getSubSamplingX();
 
@@ -99,6 +87,20 @@ public class GeoCodingFactory {
                 gridWidth, gridHeight, sceneRasterWidth, sceneRasterHeight, rasterResolutionInKm,
                 longitude.getOffsetX(), longitude.getOffsetY(), longitude.getSubSamplingX(), longitude.getSubSamplingY());
         return createAndInitializeTiePointCoding(geoRaster);
+    }
+
+    private static double @NonNull [] scaleToDouble(TiePointGrid tpGrid) {
+        final float[] tpFloats = (float[]) tpGrid.getGridData().getElems();
+        final double scalingFactor = tpGrid.getScalingFactor();
+        final double scalingOffset = tpGrid.getScalingOffset();
+
+        final int size = tpGrid.getGridWidth() * tpGrid.getGridHeight();
+        final double[] tiePoints = new double[size];
+
+        for (int i = 0; i < size; i++) {
+            tiePoints[i] = scalingFactor * tpFloats[i] + scalingOffset;
+        }
+        return tiePoints;
     }
 
     public static Band createSubset(Band sourceBand, Scene targetScene, ProductSubsetDef subsetDef) {
