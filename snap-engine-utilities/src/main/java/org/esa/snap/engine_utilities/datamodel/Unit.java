@@ -68,7 +68,18 @@ public final class Unit {
         if (sourceBand.getUnit() == null) {
             return UnitType.UNKNOWN;
         }
-        final String unit = sourceBand.getUnit().toLowerCase();
+        return getUnitType(sourceBand.getUnit());
+    }
+
+    /**
+     * Classifies a unit string. Specific names are checked before the names they contain (abs_phase before phase,
+     * centimeters before meters); short units ("ns", "bit") must match exactly.
+     */
+    public static UnitType getUnitType(final String unitString) {
+        if (unitString == null) {
+            return UnitType.UNKNOWN;
+        }
+        final String unit = unitString.trim().toLowerCase(java.util.Locale.ROOT);
         if (unit.contains(AMPLITUDE)) {
             if (unit.contains(DB)) {
                 return UnitType.AMPLITUDE_DB;
@@ -81,18 +92,20 @@ public final class Unit {
             } else {
                 return UnitType.INTENSITY;
             }
-        } else if (unit.contains(PHASE)) {
-            return UnitType.PHASE;
         } else if (unit.contains(ABS_PHASE)) {
             return UnitType.ABS_PHASE;
+        } else if (unit.contains(PHASE)) {
+            return UnitType.PHASE;
         } else if (unit.contains(REAL)) {
             return UnitType.REAL;
         } else if (unit.contains(IMAGINARY)) {
             return UnitType.IMAGINARY;
-        } else if (unit.contains(METERS)) {
-            return UnitType.METERS;
         } else if (unit.contains(CENTIMETERS)) {
             return UnitType.CENTIMETERS;
+        } else if (unit.contains(MICROMETERS) || unit.contains(NANOMETERS)) {
+            return UnitType.UNKNOWN; // no unit type for these; they are not meters
+        } else if (unit.contains(METERS)) {
+            return UnitType.METERS;
         } else if (unit.contains(METERS_PER_DAY)) {
             return UnitType.METERS_PER_DAY;
         } else if (unit.contains(COHERENCE)) {
@@ -107,9 +120,9 @@ public final class Unit {
             return UnitType.DEGREES;
         } else if (unit.contains(RADIANS)) {
             return UnitType.RADIANS;
-        } else if (unit.contains(NANOSECONDS)) {
+        } else if (unit.equals(NANOSECONDS) || unit.contains("nanosecond")) {
             return UnitType.NANOSECONDS;
-        } else if (unit.contains(BIT)) {
+        } else if (unit.equals(BIT)) {
             return UnitType.BIT;
         } else {
             return UnitType.UNKNOWN;
