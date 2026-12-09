@@ -85,4 +85,18 @@ public class AbstractMetadataIOTest {
         assertEquals("ABS", abs.getAttributeString("PRODUCT"));
         assertEquals("ORIG", AbstractMetadata.getOriginalProductMetadata(product).getAttributeString("PRODUCT"));
     }
+
+    /** microwave-toolbox's calibration tests load a whole metadata file into the product's metadata root */
+    @Test
+    public void testLoadIntoTheMetadataRoot() throws Exception {
+        final File file = new File(tmp.getRoot(), "metadata.xml");
+        Files.write(file.toPath(), ("<Metadata>"
+                + "<Abstracted_Metadata><Abstracted_Metadata><attrib name=\"PRODUCT\" value=\"ABS\" type=\"" + ProductData.TYPE_ASCII + "\"/></Abstracted_Metadata></Abstracted_Metadata>"
+                + "<Original_Product_Metadata><Original_Product_Metadata><annotation><attrib name=\"x\" value=\"1\" type=\"" + ProductData.TYPE_ASCII + "\"/></annotation></Original_Product_Metadata></Original_Product_Metadata>"
+                + "</Metadata>").getBytes(StandardCharsets.UTF_8));
+        final Product product = new Product("p", "t", 4, 4);
+        AbstractMetadataIO.Load(product, product.getMetadataRoot(), file);
+        assertEquals("ABS", AbstractMetadata.getAbstractedMetadata(product).getAttributeString("PRODUCT"));
+        assertNotNull(AbstractMetadata.getOriginalProductMetadata(product).getElement("annotation"));
+    }
 }

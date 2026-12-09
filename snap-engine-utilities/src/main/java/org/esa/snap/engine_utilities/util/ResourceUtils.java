@@ -49,8 +49,8 @@ public final class ResourceUtils {
         try {
             Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
                 @Override
-                public FileVisitResult visitFile(Path f, BasicFileAttributes attrs) throws IOException {
-                    Files.delete(f);   // also a link (the walk does not follow links)
+                public FileVisitResult visitFile(Path f, BasicFileAttributes attrs) {
+                    deleteQuietly(f);   // also a link (the walk does not follow links)
                     return FileVisitResult.CONTINUE;
                 }
 
@@ -63,20 +63,29 @@ public final class ResourceUtils {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
                     if (attrs.isOther() || (attrs.isSymbolicLink())) {
-                        Files.delete(dir);
+                        deleteQuietly(dir);
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
                 }
 
                 @Override
-                public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
-                    Files.delete(dir);
+                public FileVisitResult postVisitDirectory(Path dir, IOException exc) {
+                    deleteQuietly(dir);
                     return FileVisitResult.CONTINUE;
                 }
             });
         } catch (IOException e) {
             SystemUtils.LOG.warning("Could not delete " + file + ": " + e.getMessage());
+        }
+    }
+
+    /** a file that cannot be deleted (e.g. locked on Windows) is logged; the rest of the tree is still deleted */
+    private static void deleteQuietly(final Path path) {
+        try {
+            Files.delete(path);
+        } catch (IOException e) {
+            SystemUtils.LOG.warning("Could not delete " + path + ": " + e);
         }
     }
 

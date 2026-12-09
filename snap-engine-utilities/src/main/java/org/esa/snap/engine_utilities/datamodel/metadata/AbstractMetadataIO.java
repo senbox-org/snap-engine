@@ -112,10 +112,15 @@ public final class AbstractMetadataIO {
                 if (elem.getName().equals(AbstractMetadata.ABSTRACT_METADATA_ROOT))
                     findAbstractedMetadata(elem.getContent(), metadataElem);
                 else if (elem.getName().equals(AbstractMetadata.ORIGINAL_PRODUCT_METADATA)) {
-                    // its own root: merging it into the abstracted metadata mixed (and overwrote) same-named entries
-                    if (product != null) {
+                    if (product != null && metadataElem != product.getMetadataRoot()) {
+                        // loading into the abstracted metadata: give the original metadata its own root (merging it
+                        // into the abstracted metadata mixed and overwrote same-named entries)
                         findAbstractedMetadata(elem.getContent(),
                                                AbstractMetadata.addOriginalProductMetadata(product.getMetadataRoot()));
+                    } else {
+                        // loading into the metadata root: the file carries the Original_Product_Metadata element
+                        // itself inside this section, as for the abstracted metadata
+                        findAbstractedMetadata(elem.getContent(), metadataElem);
                     }
                 } else if (elem.getName().equals(TPG))
                     parseTiePointGrids(product, elem);

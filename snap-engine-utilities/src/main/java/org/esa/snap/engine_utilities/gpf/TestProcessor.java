@@ -32,6 +32,7 @@ import org.esa.snap.core.subset.PixelSubsetRegion;
 import org.esa.snap.core.util.ProductUtils;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.engine_utilities.util.ProductFunctions;
+import org.esa.snap.engine_utilities.util.ResourceUtils;
 import org.esa.snap.engine_utilities.util.TestUtils;
 
 import java.io.File;
@@ -142,6 +143,9 @@ public class TestProcessor {
         final File tmpFile = new File(SystemUtils.getCacheDir(), "tmp_subset_" + ProcessHandle.current().pid() + '_'
                 + System.nanoTime() + DimapProductConstants.DIMAP_HEADER_FILE_EXTENSION);
         tmpFile.deleteOnExit();
+        final File tmpData = new File(tmpFile.getParentFile(), tmpFile.getName().replace(
+                DimapProductConstants.DIMAP_HEADER_FILE_EXTENSION, DimapProductConstants.DIMAP_DATA_DIRECTORY_EXTENSION));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> ResourceUtils.deleteFile(tmpData)));
         try {
             final WriteOp writer = new WriteOp(subsetProduct, tmpFile, DimapProductConstants.DIMAP_FORMAT_NAME);
             writer.writeProduct(ProgressMonitor.NULL);

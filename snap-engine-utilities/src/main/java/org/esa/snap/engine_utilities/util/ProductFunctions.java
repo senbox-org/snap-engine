@@ -85,15 +85,21 @@ public class ProductFunctions {
      * @param pathList    list of products found
      */
     public static void scanForValidProducts(final File inputFolder, final ArrayList<String> pathList) {
-        // folders included: the filter without them never let the recursion below run
-        final ValidProductFileFilter dirFilter = new ValidProductFileFilter(true);
-        final File[] files = inputFolder.listFiles(dirFilter);
+        // the product filter rejects folders, so the folders to descend into are listed separately (DIMAP .data and
+        // the inside of products excluded); symbolic links are not followed
+        final File[] files = inputFolder.listFiles(new ValidProductFileFilter());
         if (files != null) {
             for (File file : files) {
-                if (file.isDirectory()) {
-                    scanForValidProducts(file, pathList);
-                } else if (isValidProduct(file)) {
+                if (isValidProduct(file)) {
                     pathList.add(file.getAbsolutePath());
+                }
+            }
+        }
+        final File[] folders = inputFolder.listFiles(directoryFileFilter);
+        if (folders != null) {
+            for (File folder : folders) {
+                if (!java.nio.file.Files.isSymbolicLink(folder.toPath())) {
+                    scanForValidProducts(folder, pathList);
                 }
             }
         }

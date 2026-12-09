@@ -609,13 +609,7 @@ public final class AbstractMetadata {
     private static final Pattern ISO_TIME = Pattern.compile(
             "(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?\\s*(Z|[+-]\\d{2}:?\\d{2})?");
 
-    /**
-     * Parses a time in the default UTC format ({@code dd-MMM-yyyy HH:mm:ss[.ffffff]}). More than six fraction digits
-     * are truncated to microseconds, non-digits inside the fraction are dropped (some ERS products write
-     * {@code .123-456}), and ISO-8601 ({@code yyyy-MM-ddTHH:mm:ss[.f][Z|+hh:mm]}) is accepted as well.
-     *
-     * @return the time, or a new "no metadata" time (logged) if the text cannot be parsed
-     */
+    /** @return true if the value can be stored in an attribute of the given data type without truncation */
     static boolean fitsType(final int dataType, final long value) {
         switch (dataType) {
             case ProductData.TYPE_INT8:
@@ -633,6 +627,13 @@ public final class AbstractMetadata {
         }
     }
 
+    /**
+     * Parses a time in the default UTC format ({@code dd-MMM-yyyy HH:mm:ss[.ffffff]}). More than six fraction digits
+     * are truncated to microseconds, non-digits inside the fraction are dropped (some ERS products write
+     * {@code .123-456}), and ISO-8601 ({@code yyyy-MM-ddTHH:mm:ss[.f][Z|+hh:mm]}) is accepted as well.
+     *
+     * @return the time, or a new "no metadata" time (logged) if the text cannot be parsed
+     */
     public static ProductData.UTC parseUTC(final String timeStr) {
         if (timeStr == null || timeStr.trim().isEmpty()) {
             return noMetadataUTC();
