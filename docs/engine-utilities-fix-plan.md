@@ -438,3 +438,9 @@ All round-4 fixes are verified correct and reachable. Minors, not changed:
   - `FileLandCoverModel.loadProducts` leaves `null` tiles after an IOException, so `getLandCover` throws an NPE.
   - step.esa.int answers 404 for `.../Doris/vor/remote_contentVersion.txt`, so DORIS archives always count as new (as on master).
   - `dorisHTTP_vor_remotePath` has no trailing slash, so concatenated URLs are probably wrong.
+
+### 2026-12-09: final downstream run (merged master, round-4 jar)
+- master was merged into this branch (ee823d707f); 12 snap-core geocoding files, none in snap-engine-utilities.
+- snap-engine-utilities: 249 tests, 0 failures, 3 skipped.
+- Full microwave-toolbox suite (`engine-utilities-fixes`, 57a21a86e) against the merged jars: 3165 tests, 0 failures, 0 errors, 342 skipped, BUILD SUCCESS.
+- The run before this one showed 118 `NoClassDefFound` errors. They came from snap-core and ceres being reinstalled during the run (the merge), not from test results.
