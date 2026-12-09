@@ -24,6 +24,7 @@ import org.esa.snap.core.datamodel.VectorDataNode;
 import org.esa.snap.core.util.StringUtils;
 import org.esa.snap.core.util.SystemUtils;
 import org.geotools.feature.FeatureCollection;
+import org.geotools.feature.FeatureIterator;
 import org.geotools.feature.NameImpl;
 import org.geotools.feature.simple.SimpleFeatureTypeBuilder;
 import org.geotools.feature.type.AttributeDescriptorImpl;
@@ -79,8 +80,7 @@ public class VectorUtils {
             for (int i = 0; i < numNodes; i++) {
                 final VectorDataNode vectorDataNode = vectorGroup.get(i);
                 if (hasFeatures(vectorDataNode)) {
-                    final FeatureCollection<SimpleFeatureType, SimpleFeature> featureCollection = vectorDataNode.getFeatureCollection();
-                    final SimpleFeature simpleFeature = featureCollection.features().next();
+                    final SimpleFeature simpleFeature = firstFeature(vectorDataNode);
                     final java.util.List<AttributeDescriptor> attributeDescriptors = simpleFeature.getFeatureType().getAttributeDescriptors();
                     for (AttributeDescriptor ad : attributeDescriptors) {
                         if (!attributeNames.contains(ad.getLocalName())) {
@@ -131,28 +131,37 @@ public class VectorUtils {
                 continue;
             }
             try {
-                final BoundingBox bbox2 = nodeEnv.toBounds(recEnv.getCoordinateReferenceSystem());
-                final BoundingBox bbox = recEnv.toBounds(nodeEnv.getCoordinateReferenceSystem());
-                /*
-                SystemUtils.LOG.info("rec transformed bounds " + bbox);
-                SystemUtils.LOG.info("polygon " + node.getName() + " env minX = " + nodeEnv.getMinX() + " maxX = " + nodeEnv.getMaxX() +
-                        " minY = " + nodeEnv.getMinY() + " maxY = " + nodeEnv.getMinY());
-                        */
-                if (((Envelope) recEnv).intersects(new ReferencedEnvelope(bbox))) {
+                // the node's envelope in the rectangle's CRS (this used to intersect the rectangle with itself)
+                final BoundingBox nodeBounds = nodeEnv.toBounds(recEnv.getCoordinateReferenceSystem());
+                if (((Envelope) recEnv).intersects(new ReferencedEnvelope(nodeBounds))) {
                     list.add(node);
                 }
-            } catch (Throwable e) {
-                SystemUtils.LOG.info("getPolygonsForOneRectangle: caught exception: " + e.getMessage());
+            } catch (Exception e) {
+                SystemUtils.LOG.warning("getPolygonsForOneRectangle: cannot transform " + node.getName() + ": " + e.getMessage());
             }
         }
 
         return list.toArray(new VectorDataNode[list.size()]);
     }
 
+    /**
+     * @return the first feature of the node (the feature iterator is closed)
+     * @throws IllegalArgumentException if the node holds no feature
+     */
+    static SimpleFeature firstFeature(final VectorDataNode node) {
+        final FeatureCollection<SimpleFeatureType, SimpleFeature> featureCollection = node.getFeatureCollection();
+        if (featureCollection != null) {
+            try (FeatureIterator<SimpleFeature> it = featureCollection.features()) {
+                if (it.hasNext()) {
+                    return it.next();
+                }
+            }
+        }
+        throw new IllegalArgumentException("Vector data " + node.getName() + " has no features");
+    }
+
     public static Double getAttribDoubleValue(final VectorDataNode node, final String attribName) {
-        final FeatureCollection<SimpleFeatureType, SimpleFeature> featureCollection =
-                node.getFeatureCollection();
-        final SimpleFeature simpleFeature = featureCollection.features().next();
+        final SimpleFeature simpleFeature = firstFeature(node);
         String valStr = String.valueOf(simpleFeature.getAttribute(attribName)).trim();
         try {
             return Double.parseDouble(valStr);
@@ -161,18 +170,28 @@ public class VectorUtils {
         return Double.NaN;
     }
 
+    /**
+     * The value of an attribute as a class label. Integer values (also when stored as a floating-point number such as
+     * 3.0) are labels of their own; other numbers are binned to multiples of 10 in [0, 200]. Numbers are padded the
+     * same way in both cases, so 3, 3.0 and "3" give the same label.
+     */
     public static String getAttribStringValue(final VectorDataNode node, final String attribName) {
-        final FeatureCollection<SimpleFeatureType, SimpleFeature> featureCollection =
-                node.getFeatureCollection();
-        final SimpleFeature simpleFeature = featureCollection.features().next();
-        String valStr = String.valueOf(simpleFeature.getAttribute(attribName)).trim();
-        if(StringUtils.isIntegerString(valStr)) {
-            valStr = StringUtils.padNum(Integer.parseInt(valStr), 5, ' ');
-        } else if(StringUtils.isNumeric(valStr, Double.class)) {
-            Integer valInt = (int) quantize(Double.parseDouble(valStr), 0, 200, 10);
-            valStr = StringUtils.padNum(valInt, 5, '0');
+        final SimpleFeature simpleFeature = firstFeature(node);
+        return toClassLabel(String.valueOf(simpleFeature.getAttribute(attribName)).trim());
+    }
+
+    static String toClassLabel(final String value) {
+        if (StringUtils.isIntegerString(value)) {
+            return StringUtils.padNum(Integer.parseInt(value), 5, ' ');
         }
-        return valStr;
+        if (StringUtils.isNumeric(value, Double.class)) {
+            final double d = Double.parseDouble(value);
+            if (d == Math.rint(d) && Math.abs(d) < Integer.MAX_VALUE) {
+                return StringUtils.padNum((int) d, 5, ' ');  // 1.0, 2.0, 3.0 used to all become "00000"
+            }
+            return StringUtils.padNum((int) quantize(d, 0, 200, 10), 5, ' ');
+        }
+        return value;
     }
 
     public static double quantize(double val, double min, double max, double stepSize) {
