@@ -98,25 +98,30 @@ public class TestOperatorUtils {
     }
 
     // addSelectedBands handles mismatched real and imaginary bands
-    @Test(expected = OperatorException.class)
+    @Test
     @STTM("SRM-147")
     public void test_addSelectedBands_handles_mismatched_real_and_imaginary_bands() {
-        Product sourceProduct = mock(Product.class);
-        Product targetProduct = new Product("target", "type", 100, 100);
-        Map<String, String[]> targetBandNameToSourceBandName = new HashMap<>();
-        Band realBand = new Band("real_band", ProductData.TYPE_FLOAT32, 100, 100);
-        realBand.setUnit(Unit.REAL);
-        Band[] bands = {realBand};
-        when(sourceProduct.getBands()).thenReturn(bands);
-        when(sourceProduct.getNumBands()).thenReturn(1);
+        final Product sourceProduct = TestUtils.createProduct("SLC", 10, 10);
+        TestUtils.createBand(sourceProduct, "i_VV", ProductData.TYPE_FLOAT32, Unit.REAL, 10, 10, true);
+        TestUtils.createBand(sourceProduct, "Amplitude_VV", ProductData.TYPE_FLOAT32, Unit.AMPLITUDE, 10, 10, true);
+        final Product targetProduct = new Product("target", "type", 10, 10);
+        try {
+            OperatorUtils.addSelectedBands(sourceProduct, new String[]{"i_VV", "Amplitude_VV"}, targetProduct,
+                                           new HashMap<>(), true, false);
+            fail("a real band without its imaginary partner must be rejected");
+        } catch (OperatorException e) {
+            assertEquals("Real and imaginary bands should be selected in pairs", e.getMessage());
+        }
 
-        MetadataElement absRoot = mock(MetadataElement.class);
-        when(absRoot.getAttributeInt(AbstractMetadata.polsarData, 0)).thenReturn(0);
-
-        AbstractMetadata absMetaMock = mock(AbstractMetadata.class);
-        when(absMetaMock.getAbstractedMetadata(sourceProduct)).thenReturn(absRoot);
-
-        OperatorUtils.addSelectedBands(sourceProduct, new String[]{"real_band"}, targetProduct, targetBandNameToSourceBandName, true, false);
+        // a proper pair becomes one intensity band
+        final Product pairProduct = TestUtils.createProduct("SLC", 10, 10);
+        TestUtils.createBand(pairProduct, "i_VV", ProductData.TYPE_FLOAT32, Unit.REAL, 10, 10, true);
+        TestUtils.createBand(pairProduct, "q_VV", ProductData.TYPE_FLOAT32, Unit.IMAGINARY, 10, 10, true);
+        final Product pairTarget = new Product("target", "type", 10, 10);
+        final Map<String, String[]> map = new HashMap<>();
+        OperatorUtils.addSelectedBands(pairProduct, null, pairTarget, map, true, false);
+        assertArrayEquals(new String[]{"Intensity_VV"}, pairTarget.getBandNames());
+        assertArrayEquals(new String[]{"i_VV", "q_VV"}, map.get("Intensity_VV"));
     }
 
     // computeImageGeoBoundary throws exception for missing geocoding

@@ -41,6 +41,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.logging.Logger;
 
 /**
@@ -62,8 +64,11 @@ public class TestUtils {
 
     private static final boolean FailOnSkip = false;
     private static final boolean FailOnLargeTestProducts = false;
-    private static final boolean FailOnAllNoData = false;
     private static final int LARGE_DIMENSION = 100;
+    private static final int MAX_SAMPLE_DIMENSION = 512;
+    private static final int SAMPLE_WINDOW = 50;
+    /** Relative tolerance used next to the absolute one when comparing floating-point values. */
+    private static final double RELATIVE_TOLERANCE = 1e-6;
     private static final ProductData.UTC NO_TIME = new ProductData.UTC();
 
     private static boolean testEnvironmentInitialized = false;
@@ -145,36 +150,45 @@ public class TestUtils {
                 throw new Exception("endTime is null");
             }
         }
-        if (verifyBandData && FailOnAllNoData) {
+        if (verifyBandData) {
             for (Band b : product.getBands()) {
                 if (b.getUnit() == null || b.getUnit().isEmpty()) {
-                    throw new Exception("band " + b.getName() + " has null unit");
+                    SystemUtils.LOG.warning("band " + b.getName() + " has no unit");
                 }
-
-                // readPixels gets computeTiles to be executed
-                final int w = b.getRasterWidth() / 2;
-                final int h = b.getRasterHeight() / 2;
-                if (FailOnLargeTestProducts && (w > LARGE_DIMENSION * 2 || h > LARGE_DIMENSION * 2)) {
-                    throw new IOException("Test product too large " + w + "," + h);
-                }
-                final int x0 = w / 2;
-                final int y0 = h / 2;
-
-                boolean allNoData = true;
-                for (int y = y0; y < y0 + h; ++y) {
-                    final float[] floatValues = new float[w];
-                    b.readPixels(x0, y, w, 1, floatValues, ProgressMonitor.NULL);
-                    for (float f : floatValues) {
-                        if (!(f == b.getNoDataValue() || f == 0 || Float.isNaN(f))) {
-                            allNoData = false;
-                        }
-                    }
-                }
-                if (allNoData) {
+                if (isAllNoData(b)) {
                     throw new Exception("band " + b.getName() + " is all no data value");
                 }
             }
         }
+    }
+
+    /**
+     * Reads a central window (at most {@value #MAX_SAMPLE_DIMENSION} pixels square, half the raster in each
+     * dimension otherwise) and reports whether every sample is no-data, zero or NaN.
+     */
+    public static boolean isAllNoData(final Band b) throws IOException {
+        final int rasterW = b.getRasterWidth();
+        final int rasterH = b.getRasterHeight();
+        if (FailOnLargeTestProducts && (rasterW > LARGE_DIMENSION * 4 || rasterH > LARGE_DIMENSION * 4)) {
+            throw new IOException("Test product too large " + rasterW + "," + rasterH);
+        }
+        final int w = Math.max(1, Math.min(MAX_SAMPLE_DIMENSION, rasterW / 2));
+        final int h = Math.max(1, Math.min(MAX_SAMPLE_DIMENSION, rasterH / 2));
+        final int x0 = (rasterW - w) / 2;
+        final int y0 = (rasterH - h) / 2;
+        final double noData = b.getNoDataValue();
+        final boolean noDataUsed = b.isNoDataValueUsed();
+
+        final float[] floatValues = new float[w];
+        for (int y = y0; y < y0 + h; ++y) {
+            b.readPixels(x0, y, w, 1, floatValues, ProgressMonitor.NULL);
+            for (float f : floatValues) {
+                if (!(f == 0 || Float.isNaN(f) || (noDataUsed && f == noData))) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     public static Product createProduct(final String type, final int w, final int h) {
@@ -300,7 +314,10 @@ public class TestUtils {
 
     public static void attributeEquals(final MetadataElement elem, final String name,
                                        final double trueValue) throws Exception {
-        final double val = elem.getAttributeDouble(name, 0);
+        if (elem.getAttribute(name) == null) {
+            throwErr(name + " is missing, expecting " + trueValue);
+        }
+        final double val = elem.getAttributeDouble(name);
         if (Double.compare(val, trueValue) != 0) {
             if (Float.compare((float) val, (float) trueValue) != 0)
                 throwErr(name + " is " + val + ", expecting " + trueValue);
@@ -309,13 +326,16 @@ public class TestUtils {
 
     public static void attributeEquals(final MetadataElement elem, String name,
                                        final String trueValue) throws Exception {
-        final String val = elem.getAttributeString(name, "");
+        if (elem.getAttribute(name) == null) {
+            throwErr(name + " is missing, expecting " + trueValue);
+        }
+        final String val = elem.getAttributeString(name);
         if (!val.equals(trueValue))
             throwErr(name + " is " + val + ", expecting " + trueValue);
     }
 
-    private static void compareMetadata(final Product testProduct, final Product expectedProduct,
-                                        final String[] exemptionList) throws Exception {
+    static void compareMetadata(final Product testProduct, final Product expectedProduct,
+                                final String[] exemptionList) throws Exception {
         final MetadataElement testAbsRoot = AbstractMetadata.getAbstractedMetadata(testProduct);
         if (testAbsRoot == null)
             throwErr("Metadata is null");
@@ -323,33 +343,67 @@ public class TestUtils {
         if (expectedAbsRoot == null)
             throwErr("Metadata is null");
 
+        final Set<String> exemptions = new HashSet<>();
         if (exemptionList != null) {
-            Arrays.sort(exemptionList);
+            exemptions.addAll(Arrays.asList(exemptionList));
         }
 
-        final MetadataAttribute[] attribList = expectedAbsRoot.getAttributes();
-        for (MetadataAttribute expectedAttrib : attribList) {
-            if (exemptionList != null && Arrays.binarySearch(exemptionList, expectedAttrib.getName()) >= 0)
+        for (MetadataAttribute expectedAttrib : expectedAbsRoot.getAttributes()) {
+            if (exemptions.contains(expectedAttrib.getName()))
                 continue;
 
-            final MetadataAttribute result = testAbsRoot.getAttribute(expectedAttrib.getName());
-            if (result == null) {
+            final MetadataAttribute testAttrib = testAbsRoot.getAttribute(expectedAttrib.getName());
+            if (testAttrib == null) {
                 throwErr("Metadata attribute " + expectedAttrib.getName() + " is missing");
             }
-            final ProductData expectedData = result.getData();
-            if (!expectedData.equalElems(expectedAttrib.getData())) {
-                if ((expectedData.getType() == ProductData.TYPE_FLOAT32 ||
-                        expectedData.getType() == ProductData.TYPE_FLOAT64) &&
-                        Double.compare(expectedData.getElemDouble(), result.getData().getElemDouble()) == 0) {
-
-                } else if (expectedData.toString().trim().equalsIgnoreCase(result.getData().toString().trim())) {
-
-                } else {
-                    throwErr("Metadata attribute " + expectedAttrib.getName() + " expecting " + expectedAttrib.getData().toString()
-                                     + " got " + result.getData().toString());
-                }
+            if (!attributeDataEquals(expectedAttrib.getData(), testAttrib.getData())) {
+                throwErr("Metadata attribute " + expectedAttrib.getName() + " expecting " + expectedAttrib.getData().toString()
+                                 + " got " + testAttrib.getData().toString());
             }
         }
+    }
+
+    static boolean attributeDataEquals(final ProductData expected, final ProductData actual) {
+        if (expected.equalElems(actual)) {
+            return true;
+        }
+        if (!ProductData.isFloatingPointType(expected.getType()) && !ProductData.isFloatingPointType(actual.getType())
+                && expected.getType() != ProductData.TYPE_ASCII && actual.getType() != ProductData.TYPE_ASCII
+                && expected.getNumElems() == actual.getNumElems()) {
+            // integer types of different width (e.g. INT32 vs UINT16) holding the same values
+            for (int i = 0; i < expected.getNumElems(); i++) {
+                if (expected.getElemLongAt(i) != actual.getElemLongAt(i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if ((ProductData.isFloatingPointType(expected.getType()) || ProductData.isFloatingPointType(actual.getType()))
+                && expected.getType() != ProductData.TYPE_ASCII && actual.getType() != ProductData.TYPE_ASCII
+                && expected.getNumElems() == actual.getNumElems()) {
+            for (int i = 0; i < expected.getNumElems(); i++) {
+                if (!valuesEqual(expected.getElemDoubleAt(i), actual.getElemDoubleAt(i), 0)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return expected.getElemString().trim().equalsIgnoreCase(actual.getElemString().trim());
+    }
+
+    /**
+     * NaN-aware comparison: NaN equals NaN, NaN never equals a number. Otherwise the values are equal when they
+     * differ by at most {@code absTolerance} or by at most {@link #RELATIVE_TOLERANCE} of the larger magnitude.
+     */
+    static boolean valuesEqual(final double expected, final double actual, final double absTolerance) {
+        if (Double.isNaN(expected) || Double.isNaN(actual)) {
+            return Double.isNaN(expected) && Double.isNaN(actual);
+        }
+        if (expected == actual) {
+            return true; // also covers equal infinities
+        }
+        final double diff = Math.abs(expected - actual);
+        return diff <= absTolerance || diff <= RELATIVE_TOLERANCE * Math.max(Math.abs(expected), Math.abs(actual));
     }
 
     public static void compareProducts(final Product targetProduct,
@@ -377,19 +431,43 @@ public class TestUtils {
         }
 
         for (Band expectedBand : expectedProduct.getBands()) {
-
             final Band trgBand = targetProduct.getBand(expectedBand.getName());
             if (trgBand == null)
                 throwErr("Band " + expectedBand.getName() + " not found");
+            compareBandSamples(trgBand, expectedBand, expectedProduct);
+        }
+    }
 
-            final float[] floatValues = new float[2500];
-            trgBand.readPixels(40, 40, 50, 50, floatValues, ProgressMonitor.NULL);
-
-            final float[] expectedValues = new float[2500];
-            expectedBand.readPixels(40, 40, 50, 50, expectedValues, ProgressMonitor.NULL);
-
-            if (!Arrays.equals(floatValues, expectedValues)) {
-                throwErr("Pixels are different in file " + expectedProduct.getFileLocation().getAbsolutePath());
+    /**
+     * Compares a 3x3 grid of sample windows (corners, edge centres and centre) of two bands, each window at most
+     * {@value #SAMPLE_WINDOW} pixels square and clipped to the raster.
+     */
+    private static void compareBandSamples(final Band trgBand, final Band expectedBand, final Product expectedProduct)
+            throws Exception {
+        final int w = expectedBand.getRasterWidth();
+        final int h = expectedBand.getRasterHeight();
+        if (trgBand.getRasterWidth() != w || trgBand.getRasterHeight() != h) {
+            throwErr("Band " + expectedBand.getName() + " size " + trgBand.getRasterWidth() + "x" + trgBand.getRasterHeight()
+                             + " differs from expected " + w + "x" + h);
+        }
+        final int ww = Math.min(SAMPLE_WINDOW, w);
+        final int wh = Math.min(SAMPLE_WINDOW, h);
+        final int[] xs = {0, (w - ww) / 2, w - ww};
+        final int[] ys = {0, (h - wh) / 2, h - wh};
+        final float[] actual = new float[ww * wh];
+        final float[] expected = new float[ww * wh];
+        for (int y0 : ys) {
+            for (int x0 : xs) {
+                trgBand.readPixels(x0, y0, ww, wh, actual, ProgressMonitor.NULL);
+                expectedBand.readPixels(x0, y0, ww, wh, expected, ProgressMonitor.NULL);
+                for (int i = 0; i < actual.length; i++) {
+                    if (!valuesEqual(expected[i], actual[i], 0)) {
+                        final String where = expectedProduct.getFileLocation() != null
+                                ? expectedProduct.getFileLocation().getAbsolutePath() : expectedProduct.getName();
+                        throwErr("Pixels are different in band " + expectedBand.getName() + " at (" + (x0 + i % ww) + ","
+                                         + (y0 + i / ww) + "): " + actual[i] + " expected " + expected[i] + " in " + where);
+                    }
+                }
             }
         }
     }
@@ -409,17 +487,9 @@ public class TestUtils {
         band.readPixels(x, y, expected.length, 1, actual, ProgressMonitor.NULL);
 
         for (int i = 0; i < expected.length; ++i) {
-            if ((Math.abs(expected[i] - actual[i]) > 0.0001)) {
-                String msg = "actual:";
-                for (float anActual : actual) {
-                    msg += anActual + ", ";
-                }
-                TestUtils.log.info(msg);
-                msg = "expected:";
-                for (float anExpected : expected) {
-                    msg += anExpected + ", ";
-                }
-                TestUtils.log.info(msg);
+            if (!valuesEqual(expected[i], actual[i], 0.0001)) {
+                TestUtils.log.info("actual:" + Arrays.toString(actual));
+                TestUtils.log.info("expected:" + Arrays.toString(expected));
                 throw new IOException("Mismatch [" + i + "] " + actual[i] + " is not " + expected[i] + " for " +
                         targetProduct.getName() +" band:"+ bandName);
             }
@@ -429,33 +499,33 @@ public class TestUtils {
     public static void compareProducts(final Product targetProduct,
                                        final String expectedPath, final String[] exemptionList) throws Exception {
 
-        final Band targetBand = targetProduct.getBandAt(0);
-        if (targetBand == null)
-            throwErr("targetBand at 0 is null");
+        if (targetProduct.getNumBands() == 0)
+            throwErr("target product has no bands");
 
-        // readPixels: execute computeTiles()
-        final float[] floatValues = new float[2500];
-        targetBand.readPixels(40, 40, 50, 50, floatValues, ProgressMonitor.NULL);
-
-        // compare with expected outputs:
         final File expectedFile = new File(expectedPath);
         if (!expectedFile.exists()) {
             throwErr("Expected file not found " + expectedFile.toString());
         }
 
         final ProductReader reader2 = ProductIO.getProductReaderForInput(expectedFile);
-
-        final Product expectedProduct = reader2.readProductNodes(expectedFile, null);
-        final Band expectedBand = expectedProduct.getBandAt(0);
-
-        final float[] expectedValues = new float[2500];
-        expectedBand.readPixels(40, 40, 50, 50, expectedValues, ProgressMonitor.NULL);
-        if (!Arrays.equals(floatValues, expectedValues)) {
-            throwErr("Pixels are different in file " + expectedPath);
+        if (reader2 == null) {
+            throwErr("No reader found for expected file " + expectedFile);
         }
 
-        // compare updated metadata
-        compareMetadata(targetProduct, expectedProduct, exemptionList);
+        final Product expectedProduct = reader2.readProductNodes(expectedFile, null);
+        try {
+            for (Band expectedBand : expectedProduct.getBands()) {
+                final Band trgBand = targetProduct.getBand(expectedBand.getName());
+                if (trgBand == null)
+                    throwErr("Band " + expectedBand.getName() + " not found");
+                compareBandSamples(trgBand, expectedBand, expectedProduct);
+            }
+
+            // compare updated metadata
+            compareMetadata(targetProduct, expectedProduct, exemptionList);
+        } finally {
+            expectedProduct.dispose();
+        }
     }
 
     public static void compareArrays(final float[] actual, final float[] expected, final float threshold)
@@ -466,17 +536,9 @@ public class TestUtils {
         }
 
         for (int i = 0; i < actual.length; ++i) {
-            if ((Math.abs(expected[i] - actual[i]) > threshold)) {
-                String msg = "actual:";
-                for (float anActual : actual) {
-                    msg += anActual + ", ";
-                }
-                TestUtils.log.info(msg);
-                msg = "expected:";
-                for (float anExpected : expected) {
-                    msg += anExpected + ", ";
-                }
-                TestUtils.log.info(msg);
+            if (!valuesEqual(expected[i], actual[i], threshold)) {
+                TestUtils.log.info("actual:" + Arrays.toString(actual));
+                TestUtils.log.info("expected:" + Arrays.toString(expected));
                 throw new IOException("Mismatch [" + i + "] " + actual[i] + " is not " + expected[i]);
             }
         }
@@ -485,7 +547,7 @@ public class TestUtils {
     public static boolean containsProductType(final String[] productTypeExemptions, final String productType) {
         if (productTypeExemptions != null) {
             for (String str : productTypeExemptions) {
-                if (productType.contains(str)) {
+                if (productType != null && productType.contains(str)) {
                     return true;
                 }
             }

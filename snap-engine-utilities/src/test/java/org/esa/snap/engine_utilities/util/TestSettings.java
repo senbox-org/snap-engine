@@ -50,9 +50,12 @@ public class TestSettings {
     public void testLoadSettings() {
         final Settings settings = Settings.instance();
 
-        String value1 = settings.get("AuxData.envisatAuxDataPath");
+        String value1 = settings.get("OrbitFiles.dorisVOROrbitPath");
+        assertFalse(value1.isEmpty());
+        assertFalse("variables must be expanded: " + value1, value1.contains("${"));
 
         String value2 = settings.get("DEM.srtm3GeoTiffDEM_FTP");
+        assertFalse(value2.isEmpty());
     }
 
     @Test
@@ -71,7 +74,7 @@ public class TestSettings {
     @Test
     public void testVariableReplacement() {
         String value3 = Settings.instance().get("demPath");
-        assert(!value3.contains("AuxDataPath"));
+        assertFalse(value3, value3.contains("AuxDataPath"));
     }
 
     @Test
@@ -79,7 +82,7 @@ public class TestSettings {
         final Settings settings = Settings.instance();
 
         String value = settings.get("DEM.srtm3GeoTiffDEM_FTP");
-        assert (!value.isEmpty());
+        assertFalse(value.isEmpty());
     }
 
     @Test
@@ -87,6 +90,6 @@ public class TestSettings {
         final Settings settings = Settings.instance();
 
         String value = settings.get("string not found");
-        assert (value.isEmpty());
+        assertTrue(value.isEmpty());
     }
 }

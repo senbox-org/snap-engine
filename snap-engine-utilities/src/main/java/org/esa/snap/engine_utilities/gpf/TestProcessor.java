@@ -23,6 +23,7 @@ import org.esa.snap.core.dataio.ProductReaderPlugIn;
 import org.esa.snap.core.dataio.ProductSubsetBuilder;
 import org.esa.snap.core.dataio.ProductSubsetDef;
 import org.esa.snap.core.dataio.dimap.DimapProductConstants;
+import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.gpf.Operator;
 import org.esa.snap.core.gpf.OperatorSpi;
@@ -69,10 +70,30 @@ public class TestProcessor {
     }
 
     public static void executeOperator(final Operator op) throws Exception {
+        executeOperator(op, true);
+    }
+
+    /**
+     * @param verifyBandData check that every target band holds data; pass false when the source itself holds no
+     *                       data (e.g. a subset that falls in the no-data border of a scene)
+     */
+    public static void executeOperator(final Operator op, final boolean verifyBandData) throws Exception {
         // get targetProduct: execute initialize()
         final Product targetProduct = op.getTargetProduct();
         // readPixels: execute computeTiles()
-        TestUtils.verifyProduct(targetProduct, true, true, true);
+        TestUtils.verifyProduct(targetProduct, true, true, verifyBandData);
+    }
+
+    /**
+     * @return true when at least one band of the product holds a sample that is not zero, NaN or no-data
+     */
+    static boolean hasData(final Product product) throws IOException {
+        for (Band band : product.getBands()) {
+            if (!TestUtils.isAllNoData(band)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public Product createSubsetProduct(final Product sourceProduct) throws IOException {
@@ -178,7 +199,11 @@ public class TestProcessor {
                                 op.setSourceProduct(subsetProduct);
 
                                 SystemUtils.LOG.info(spi.getOperatorAlias() + " Processing [" + iterations + "] " + file.toString());
-                                executeOperator(op);
+                                final boolean sourceHasData = hasData(subsetProduct);
+                                if (!sourceHasData) {
+                                    SystemUtils.LOG.info("source subset holds no data; band data not verified for " + file);
+                                }
+                                executeOperator(op, sourceHasData);
                             }
                         }
 
