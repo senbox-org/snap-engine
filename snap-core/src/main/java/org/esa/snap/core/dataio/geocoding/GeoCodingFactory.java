@@ -7,14 +7,12 @@ import org.esa.snap.core.dataio.geocoding.forward.TiePointBilinearForward;
 import org.esa.snap.core.dataio.geocoding.inverse.PixelQuadTreeInverse;
 import org.esa.snap.core.dataio.geocoding.inverse.TiePointInverse;
 import org.esa.snap.core.dataio.geocoding.util.EllipsoidDistance;
-import org.esa.snap.core.datamodel.Band;
-import org.esa.snap.core.datamodel.Product;
-import org.esa.snap.core.datamodel.Scene;
-import org.esa.snap.core.datamodel.TiePointGrid;
+import org.esa.snap.core.datamodel.*;
 import org.esa.snap.core.util.ProductUtils;
 import org.esa.snap.core.util.math.MathUtils;
 import org.esa.snap.runtime.Config;
 import org.geotools.referencing.datum.DefaultEllipsoid;
+import org.jspecify.annotations.NonNull;
 
 import javax.media.jai.Interpolation;
 import javax.media.jai.operator.CropDescriptor;
@@ -72,27 +70,37 @@ public class GeoCodingFactory {
         longitude.loadRasterData();
         latitude.loadRasterData();
 
-        final int rasterWidth = longitude.getRasterWidth();
-        final int rasterHeight = longitude.getRasterHeight();
-        final int size = rasterWidth * rasterHeight;
+        final double[] longitudes = scaleToDouble(longitude);
+        final double[] latitudes = scaleToDouble(latitude) ;
 
-        final double[] longitudes = longitude.getGeophysicalImage().getImage(0).getData()
-                .getPixels(0, 0, rasterWidth, rasterHeight, new double[size]);
-        final double[] latitudes = latitude.getGeophysicalImage().getImage(0).getData()
-                .getPixels(0, 0, rasterWidth, rasterHeight, new double[size]);
+        final int gridWidth = longitude.getGridWidth();
+        final int gridHeight = longitude.getGridHeight();
 
-        double rasterResolutionInKm = estimateGroundResolutionInKm(latitudes, longitudes, rasterWidth, rasterHeight);
-        rasterResolutionInKm /= longitude.getSubSamplingX();
+        double rasterResolutionInKm = estimateGroundResolutionInKm(latitudes, longitudes, gridWidth, gridHeight);
+        rasterResolutionInKm = rasterResolutionInKm / longitude.getSubSamplingX();
 
         final Product product = longitude.getProduct();
         final int sceneRasterWidth = product.getSceneRasterWidth();
         final int sceneRasterHeight = product.getSceneRasterHeight();
 
-
         final GeoRaster geoRaster = new GeoRaster(longitudes, latitudes, longitude.getName(), latitude.getName(),
-                rasterWidth, rasterHeight, sceneRasterWidth, sceneRasterHeight, rasterResolutionInKm,
+                gridWidth, gridHeight, sceneRasterWidth, sceneRasterHeight, rasterResolutionInKm,
                 longitude.getOffsetX(), longitude.getOffsetY(), longitude.getSubSamplingX(), longitude.getSubSamplingY());
         return createAndInitializeTiePointCoding(geoRaster);
+    }
+
+    private static double @NonNull [] scaleToDouble(TiePointGrid tpGrid) {
+        final float[] tpFloats = (float[]) tpGrid.getGridData().getElems();
+        final double scalingFactor = tpGrid.getScalingFactor();
+        final double scalingOffset = tpGrid.getScalingOffset();
+
+        final int size = tpGrid.getGridWidth() * tpGrid.getGridHeight();
+        final double[] tiePoints = new double[size];
+
+        for (int i = 0; i < size; i++) {
+            tiePoints[i] = scalingFactor * tpFloats[i] + scalingOffset;
+        }
+        return tiePoints;
     }
 
     public static Band createSubset(Band sourceBand, Scene targetScene, ProductSubsetDef subsetDef) {
