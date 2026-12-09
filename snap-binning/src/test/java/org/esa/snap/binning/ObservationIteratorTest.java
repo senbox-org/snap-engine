@@ -16,15 +16,19 @@
 
 package org.esa.snap.binning;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.binning.support.BinningContextImpl;
 import org.esa.snap.binning.support.SEAGrid;
 import org.esa.snap.binning.support.VariableContextImpl;
 import org.esa.snap.core.datamodel.CrsGeoCoding;
+import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.Product;
 import com.bc.ceres.test.LongTestRunner;
 import org.geotools.referencing.crs.DefaultGeographicCRS;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.opengis.referencing.FactoryException;
+import org.opengis.referencing.operation.TransformException;
 
 import javax.media.jai.PlanarImage;
 import java.awt.Point;
@@ -35,6 +39,7 @@ import java.awt.image.Raster;
 import java.awt.image.WritableRaster;
 import java.util.NoSuchElementException;
 
+import static java.lang.Double.NaN;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -148,6 +153,7 @@ public class ObservationIteratorTest {
     }
 
     @Test
+    @STTM("SNAP-4401")
     public void testSuperSampling() throws Exception {
 
         int width = 2;
@@ -163,23 +169,37 @@ public class ObservationIteratorTest {
                                                                   binningContext);
 
         Observation observation = iterate(iterator, 16);
-        assertEquals(4, observation.get(0), 1.0e-6);
-        observation = iterator.next();
-        assertEquals(5, observation.get(0), 1.0e-6);
-        observation = iterator.next();
-        assertEquals(5, observation.get(0), 1.0e-6);
-        observation = iterator.next();
-        assertEquals(5, observation.get(0), 1.0e-6);
-        observation = iterator.next();
         assertEquals(5, observation.get(0), 1.0e-6);
         observation = iterator.next();
         assertEquals(6, observation.get(0), 1.0e-6);
-        iterate(iterator, 3);
+        observation = iterator.next();
+        assertEquals(6, observation.get(0), 1.0e-6);
+        observation = iterator.next();
+        assertEquals(6, observation.get(0), 1.0e-6);
+        observation = iterator.next();
+        assertEquals(6, observation.get(0), 1.0e-6);
+
         try {
-            iterator.next();
+            iterate(iterator, 3);
             fail("NoSuchElementException expected");
         } catch (NoSuchElementException expected) {
         }
+    }
+
+    @Test
+    @STTM("SNAP-4401")
+    public void testAcceptGeoPos() throws FactoryException, TransformException {
+        final int width = 16;
+        final int height = 34;
+        final PlanarImage[] sourceImages = createSourceImages(width, height);
+        final CrsGeoCoding gc = new CrsGeoCoding(DefaultGeographicCRS.WGS84, width, height, -180, 90, 10.0, 10.0);
+        final Product product = new Product("name", "dont_care", width, height);
+        product.setSceneGeoCoding(gc);
+        final BinningContext binningContext = createBinningContext();
+        final ObservationIterator iterator = ObservationIterator.create(sourceImages, null, product, new float[]{0.5f}, sourceImages[0].getBounds(), binningContext);
+
+        assertFalse(iterator.acceptGeoPos(new GeoPos(NaN, NaN)));
+        assertTrue(iterator.acceptGeoPos(new GeoPos(-23.8, 55.1)));
     }
 
     private static BinningContext createBinningContext() {
