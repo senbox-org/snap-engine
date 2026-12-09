@@ -72,16 +72,18 @@ public class ZipUtils {
     public static ZipEntry findInZip(final File file, final String prefix, final String suffix, final String contains) {
         try {
             final File cachedFile = FileUtils.getCachedFile(file);
-            final ZipFile productZip = new ZipFile(cachedFile, ZipFile.OPEN_READ);
-
-            final Optional result = productZip.stream()
-                    .filter(ze -> !ze.isDirectory())
-                    .filter(ze -> ze.getName().toLowerCase().endsWith(suffix.toLowerCase()))
-                    .filter(ze -> ze.getName().toLowerCase().startsWith(prefix.toLowerCase()))
-                    .filter(ze -> ze.getName().toLowerCase().contains(contains.toLowerCase()))
-                    .findFirst();
-            if(result.isPresent()) {
-                return (ZipEntry)result.get();
+            // closed on return: reader-plugin probes called this per qualification and left the zip locked (Windows)
+            // until GC
+            try (ZipFile productZip = new ZipFile(cachedFile, ZipFile.OPEN_READ)) {
+                final Optional result = productZip.stream()
+                        .filter(ze -> !ze.isDirectory())
+                        .filter(ze -> ze.getName().toLowerCase().endsWith(suffix.toLowerCase()))
+                        .filter(ze -> ze.getName().toLowerCase().startsWith(prefix.toLowerCase()))
+                        .filter(ze -> ze.getName().toLowerCase().contains(contains.toLowerCase()))
+                        .findFirst();
+                if(result.isPresent()) {
+                    return (ZipEntry)result.get();
+                }
             }
         } catch (Exception e) {
             SystemUtils.LOG.warning("unable to read zip file " + file + ": " + e.getMessage());
@@ -90,12 +92,13 @@ public class ZipUtils {
     }
 
     public static String getRootFolder(final File file, final String headerFileName) throws IOException {
-        final ZipFile productZip = new ZipFile(file, ZipFile.OPEN_READ);
-
-        final Optional result = productZip.stream()
-                .filter(ze -> !ze.isDirectory())
-                .filter(ze -> ze.getName().toLowerCase().endsWith(headerFileName))
-                .findFirst();
+        final Optional result;
+        try (ZipFile productZip = new ZipFile(file, ZipFile.OPEN_READ)) { // was never closed
+            result = productZip.stream()
+                    .filter(ze -> !ze.isDirectory())
+                    .filter(ze -> ze.getName().toLowerCase().endsWith(headerFileName))
+                    .findFirst();
+        }
         if (result.isPresent()) {
             ZipEntry ze = (ZipEntry) result.get();
             String path = ze.toString();
