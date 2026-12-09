@@ -109,4 +109,41 @@ public class TestSettings {
                          installed.replace("\r\n", "\n"), module.replace("\r\n", "\n"));
         }
     }
+
+    @Test
+    public void testMissingKeyIsNotTheFileSystemRoot() {
+        assertEquals("", Settings.getPath("No.such.key"));
+        assertEquals("used to be \"/\"", "", Settings.getPath("No.such.key"));
+    }
+
+    @Test
+    public void testSystemPropertyOverridesBothGetters() {
+        final String key = "Test.override." + System.nanoTime();
+        System.setProperty(key, "${AuxDataPath}/override");
+        try {
+            final String expected = Settings.instance().get("AuxDataPath") + "/override";
+            assertEquals(expected, Settings.instance().get(key));
+            assertEquals(expected, Settings.instance().get(key, "default"));
+            assertTrue(Settings.getPath(key).endsWith("/override/"));
+        } finally {
+            System.clearProperty(key);
+        }
+    }
+
+    @Test
+    public void testExpansionStopsOnCycles() {
+        final String a = "Test.cycleA." + System.nanoTime();
+        final String b = "Test.cycleB." + System.nanoTime();
+        System.setProperty(a, "${" + b + "}");
+        System.setProperty(b, "${" + a + "}");
+        try {
+            // must return (it looped forever in the preferences' own resolver)
+            assertNotNull(Settings.instance().get(a));
+            System.setProperty(a, "x${" + a + "}");
+            assertEquals("x${" + a + "}", Settings.instance().get(a));
+        } finally {
+            System.clearProperty(a);
+            System.clearProperty(b);
+        }
+    }
 }
