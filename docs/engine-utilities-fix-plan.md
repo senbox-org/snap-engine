@@ -413,3 +413,28 @@ Commits 136e304537..(this note); microwave-toolbox 57a21a86e.
   - The tile's sampling and line cache don't use `DownloadableContentImpl`; only the constructor calls `getContentFile()` once.
   - Cause: `FileLandCoverTile.updateCache` evicts inside the line factory, before `CachingObjectArray` stores the new line. Under concurrent misses, more lines can remain cached than the asserted `max + threads`.
   - Fix belongs to SNAP-4395: evict after the store, or loosen the bound. Not changed here.
+
+### 2026-12-09: review round 5 (2 reviewers): no blocker or major
+
+All round-4 fixes are verified correct and reachable. Minors, not changed:
+- **Tests:**
+  - `testCopiesAreLimited` does not really pin the per-request budget: after the first call, every `getFile` is a same-size skip.
+  - `testRepeatedListingOfAnInnerTarKeepsWorking` fails only when both round-4 archive fixes are reverted, not when either one is.
+  - `testRetryAfterTheDelayDownloads` also passes on round-3 code. The two pick-up tests do fail there.
+  - The null-safe TPG message has no test.
+  - No test covers a 404 tile after the delay (verified by repro: no network).
+- **VirtualDirTgz (introduced in round 3):** a plain `.tar` whose first entry name starts with "BZh" is detected as bzip2 and now fails. Master read it as a plain tar. Fix: skip `detect` for `*.tar` names.
+- **Downloads:**
+  - On the first attempt, a local file that exists but can't be read now also tries the remote: misleading "Remote archive url not set" log; for STAC signed URLs, two pointless requests.
+  - A permanently unreadable tile with no remote version list is downloaded again every 60 s.
+  - 404 tiles lost the lock-free early return.
+  - Randomly named `remote_*.txt` and `.part` files remain if the JVM is killed.
+  - `remoteVersion` is not reset when the version list is missing (pre-existing).
+- **The round-4 "pick up later" fix has no in-tree beneficiary:**
+  - FileLandCoverTile reads its content once, in the constructor.
+  - DownloadableArchive instances are used once.
+  - `AbstractLandCoverModel`'s per-pixel path has no concrete subclass.
+- **Pre-existing, outside this module:**
+  - `FileLandCoverModel.loadProducts` leaves `null` tiles after an IOException, so `getLandCover` throws an NPE.
+  - step.esa.int answers 404 for `.../Doris/vor/remote_contentVersion.txt`, so DORIS archives always count as new (as on master).
+  - `dorisHTTP_vor_remotePath` has no trailing slash, so concatenated URLs are probably wrong.
