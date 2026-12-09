@@ -5,25 +5,19 @@ import org.esa.snap.core.dataio.ProductIOPlugInManager;
 import org.esa.snap.core.dataio.ProductReader;
 import org.esa.snap.core.dataio.ProductReaderPlugIn;
 import org.esa.snap.core.datamodel.Product;
+import org.esa.snap.core.util.SystemUtils;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.Iterator;
+import java.util.Locale;
 
 /**
  * Optimize getting readers for common data products
  */
 public class CommonReaders {
 
-    private final static ProductReaderPlugIn dimapReadPlugIn = getReaderPlugIn("BEAM-DIMAP");
-    private final static ProductReaderPlugIn envisatReadPlugIn = getReaderPlugIn("ENVISAT");
-    private final static ProductReaderPlugIn TSXReadPlugIn = getReaderPlugIn("TerraSarX");
-    private final static ProductReaderPlugIn RS2ReadPlugIn = getReaderPlugIn("RADARSAT-2");
-    private final static ProductReaderPlugIn S1ReadPlugIn = getReaderPlugIn("SENTINEL-1");
-    private final static ProductReaderPlugIn S1COGReadPlugIn = getReaderPlugIn("SENTINEL-1 COG");
-    private final static ProductReaderPlugIn S1ETADReadPlugIn = getReaderPlugIn("SENTINEL-1 ETAD");
-    private final static ProductReaderPlugIn GeoTiffReadPlugIn = getReaderPlugIn("GeoTIFF");
-    private final static ProductReaderPlugIn ImageIOReadPlugIn = getReaderPlugIn("PNG");
+    private static final String COSMO_GDAL = "CosmoSkymedGDAL";
 
     private static ProductReaderPlugIn getReaderPlugIn(final String format) {
         final ProductIOPlugInManager registry = ProductIOPlugInManager.getInstance();
@@ -31,10 +25,22 @@ public class CommonReaders {
         return itr != null && itr.hasNext() ? itr.next() : null;
     }
 
+    private static boolean isRegistered(final String format) {
+        return getReaderPlugIn(format) != null;
+    }
+
+    /**
+     * Reads a product with the reader chosen from its file name, and with {@link ProductIO#readProduct(File)} when no
+     * reader is chosen or the chosen one fails.
+     */
     public static Product readProduct(final File file) throws IOException {
-        Product product = CommonReaders.readCommonProductReader(file);
+        Product product = null;
+        try {
+            product = CommonReaders.readCommonProductReader(file);
+        } catch (IOException | RuntimeException e) {
+            SystemUtils.LOG.fine("Common reader failed for " + file + ", trying all readers: " + e.getMessage());
+        }
         if(product == null) {
-            //SystemUtils.LOG.warning("Reading uncommon "+file);
             product = ProductIO.readProduct(file);
         }
         return product;
@@ -44,47 +50,30 @@ public class CommonReaders {
      * Quickly return the product read by the right reader without testing many readers
      *
      * @param file input file
-     * @return the product
+     * @return the product, or null if no reader is chosen from the file name
      * @throws java.io.IOException if can't be read
      */
     public static Product readCommonProductReader(final File file) throws IOException {
-        final String filename = file.getName().toLowerCase();
-        if (filename.endsWith("dim")) {
-            return read(file, dimapReadPlugIn);
-        } else if (filename.endsWith("n1") || filename.endsWith("e1") || filename.endsWith("e2")) {
-            return read(file, envisatReadPlugIn);
-        } else if ((filename.startsWith("tsx") || filename.startsWith("tdx")) && filename.endsWith("xml")) {
-            return read(file, TSXReadPlugIn);
-        } else if (filename.equals("product.xml")) {
-            return read(file, RS2ReadPlugIn);
-        } else if (filename.endsWith("tif")) {
-            return read(file, GeoTiffReadPlugIn);
-        } else if (filename.endsWith("dbl")) {
-            return ProductIO.readProduct(file, "SMOS-DBL");
-        } else if (filename.endsWith("zip")) {
-            if (filename.startsWith("asa")) {
-                return read(file, envisatReadPlugIn);
-            } else if (filename.startsWith("s1")) {
-                //if(filename.contains("_grd")) {
-                //    return read(file, S1COGReadPlugIn);
-                if(filename.contains("_eta_")) {
-                    return read(file, S1ETADReadPlugIn);
-                }
-                return read(file, S1ReadPlugIn);
-            } else if (filename.startsWith("rs2")) {
-                return read(file, RS2ReadPlugIn);
-            }
-        } else if (filename.endsWith("png")) {
-            return read(file, ImageIOReadPlugIn);
+        final String format = findFormat(file.getName().toLowerCase(Locale.ROOT), true);
+        if (format == null) {
+            return null;
         }
-        return null;
+        return read(file, getReaderPlugIn(format));
     }
 
     private static Product read(final File file, final ProductReaderPlugIn selectedPlugIn) throws IOException {
         if(selectedPlugIn == null)
             return null;
         final ProductReader productReader = selectedPlugIn.createReaderInstance();
-        return productReader == null ? null : productReader.readProductNodes(file, null);
+        if (productReader == null) {
+            return null;
+        }
+        try {
+            return productReader.readProductNodes(file, null);
+        } catch (IOException | RuntimeException e) {
+            productReader.close();
+            throw e;
+        }
     }
 
     /**
@@ -94,34 +83,45 @@ public class CommonReaders {
      * @return the product format or null
      */
     public static String findCommonProductFormat(final File file) {
-        final String filename = file.getName().toLowerCase();
-        if (filename.endsWith("dim")) {
+        return findFormat(file.getName().toLowerCase(Locale.ROOT), false);
+    }
+
+    /**
+     * The one place where file names are mapped to formats, for both {@link #readCommonProductReader(File)} and
+     * {@link #findCommonProductFormat(File)}.
+     *
+     * @param filename     lower-case file name
+     * @param includeImage also map png images
+     */
+    static String findFormat(final String filename, final boolean includeImage) {
+        if (filename.endsWith(".dim")) {
             return "BEAM-DIMAP";
-        } else if (filename.endsWith("n1") || filename.endsWith("e1") || filename.endsWith("e2")) {
+        } else if (filename.endsWith(".n1") || filename.endsWith(".e1") || filename.endsWith(".e2")) {
             return "ENVISAT";
-        } else if ((filename.startsWith("tsx") || filename.startsWith("tdx")) && filename.endsWith("xml")) {
+        } else if ((filename.startsWith("tsx") || filename.startsWith("tdx")) && filename.endsWith(".xml")) {
             return "TerraSarX";
+        } else if (filename.equals("product.xml")) {
+            return "RADARSAT-2";
         } else if (filename.endsWith(".attribs.xml")) {
-            if (filename.startsWith("csk_") || filename.startsWith("csg_")) {
-                return "CosmoSkymedGDAL";
+            if (isCosmoSkyMed(filename) && isRegistered(COSMO_GDAL)) {
+                return COSMO_GDAL;
             }
-        } else if (filename.endsWith("tif")) {
+        } else if (filename.endsWith(".tif") || filename.endsWith(".tiff")) {
             // COSMO-SkyMed CSK/CSG GeoTIFF products carry their metadata in a
-            // sidecar .attribs.xml — they must go through the COSMO-specific
+            // sidecar .attribs.xml - they must go through the COSMO-specific
             // reader, not the generic GeoTIFF reader, to get a populated
-            // metadata root (start/end times, orbit vectors, etc.).
-            if (filename.startsWith("csk_") || filename.startsWith("csg_")) {
-                return "CosmoSkymedGDAL";
+            // metadata root (start/end times, orbit vectors, etc.). Without that
+            // reader (no GDAL), the generic GeoTIFF reader still reads the image.
+            if (isCosmoSkyMed(filename) && isRegistered(COSMO_GDAL)) {
+                return COSMO_GDAL;
             }
             return "GeoTIFF";
-        } else if (filename.endsWith("dbl")) {
+        } else if (filename.endsWith(".dbl")) {
             return "SMOS-DBL";
-        } else if (filename.endsWith("zip")) {
+        } else if (filename.endsWith(".zip")) {
             if (filename.startsWith("asa")) {
                 return "ENVISAT";
             } else if (filename.startsWith("s1")) {
-                //if(filename.contains("_grd")) {
-                //    return "SENTINEL-1 COG";
                 if(filename.contains("_eta_")) {
                     return "SENTINEL-1 ETAD";
                 }
@@ -129,8 +129,15 @@ public class CommonReaders {
             } else if (filename.startsWith("rs2")) {
                 return "RADARSAT-2";
             }
+        } else if (includeImage && filename.endsWith(".png")) {
+            return "PNG";
         }
         return null;
+    }
+
+    /** CSG_..., CSK_... and the first-generation CSKS1_ ... CSKS4_ names */
+    static boolean isCosmoSkyMed(final String lowerCaseName) {
+        return lowerCaseName.startsWith("csk") || lowerCaseName.startsWith("csg_");
     }
 
     /**
