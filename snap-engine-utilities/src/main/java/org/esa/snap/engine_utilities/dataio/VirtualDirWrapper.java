@@ -15,8 +15,8 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -42,7 +42,7 @@ class VirtualDirWrapper extends VirtualDirEx {
     public VirtualDirWrapper(AbstractVirtualPath dir) {
         Objects.requireNonNull(dir, "dir");
         this.wrapped = dir;
-        this.files = new HashMap<>();
+        this.files = new ConcurrentHashMap<>();
         this.state = new VirtualDirWrapperState(dir);
         CleanerRegistry.getInstance().register(this, state);
     }
@@ -119,16 +119,7 @@ class VirtualDirWrapper extends VirtualDirEx {
         }
         if (file == null || !Files.exists(file.toPath())) {
             //If no identical name found, look for a name in uppercase (needed for some Deimos products on Linux)
-            if (relativePath.contains("_")) {
-                String extension = relativePath.substring(relativePath.lastIndexOf("."));
-                String fileName = relativePath.substring(0, relativePath.lastIndexOf("_")).toUpperCase();
-                String fileSufix = relativePath.substring(relativePath.lastIndexOf("_"), relativePath.lastIndexOf("."));
-                file = new File(wrapped.getTempDir(), fileName + fileSufix + extension);
-            } else {
-                String extension = relativePath.substring(relativePath.lastIndexOf("."));
-                String fileName = relativePath.substring(0, relativePath.lastIndexOf(".")).toUpperCase();
-                file = new File(wrapped.getTempDir(), fileName + extension);
-            }
+            file = upperCaseNameInTempDir(relativePath);
             if(file == null || !Files.exists(file.toPath())) {
                 String key = FileUtils.getFilenameFromPath(relativePath).toLowerCase();
                 String path = findKeyFile(key);
@@ -149,6 +140,26 @@ class VirtualDirWrapper extends VirtualDirEx {
             }
         }
         return file;
+    }
+
+    /**
+     * The name with its part before the last '_' (or before the extension) upper-cased, inside the temp folder;
+     * null when there is no temp folder or the name has no extension.
+     */
+    private File upperCaseNameInTempDir(final String relativePath) throws IOException {
+        final File tempDir = wrapped.getTempDir();
+        final int dot = relativePath.lastIndexOf('.');
+        if (tempDir == null || dot < 0) {
+            return null;
+        }
+        final String extension = relativePath.substring(dot);
+        final int underscore = relativePath.lastIndexOf('_');
+        if (underscore >= 0 && underscore < dot) {
+            final String fileName = relativePath.substring(0, underscore).toUpperCase();
+            final String fileSuffix = relativePath.substring(underscore, dot);
+            return new File(tempDir, fileName + fileSuffix + extension);
+        }
+        return new File(tempDir, relativePath.substring(0, dot).toUpperCase() + extension);
     }
 
     private File getFileIgnoreCaseFromTempDirIfExists(String childRelativePath) throws IOException {
@@ -173,10 +184,11 @@ class VirtualDirWrapper extends VirtualDirEx {
     }
 
     private File getFileInner(String path) throws IOException {
-        String pathSeparator;
+        // folders use the platform separator (the code used to force '\\', so nested paths failed on Linux/macOS)
+        final String pathSeparator;
         if (!this.wrapped.isArchive() && !this.wrapped.getBasePath().toLowerCase().endsWith("tar")) {
-            pathSeparator = "\\\\";
-            path = path.replaceAll("/", "\\\\");
+            pathSeparator = File.separator;
+            path = path.replace('/', File.separatorChar);
         } else {
             pathSeparator = "/";
         }
@@ -194,7 +206,7 @@ class VirtualDirWrapper extends VirtualDirEx {
     }
 
     private String computeNewRelativePath(String path, String pathSeparator) throws IOException {
-        String[] relativePathArray = path.split(pathSeparator);
+        String[] relativePathArray = path.split(Pattern.quote(pathSeparator));
         String newRelativePath = "";
         String[] files = this.wrapped.list("");
         int index = 0;
@@ -219,16 +231,17 @@ class VirtualDirWrapper extends VirtualDirEx {
             newRelativePath = newRelativePath.substring(0, newRelativePath.length() - pathSeparator.length());
         }
         if (index == 0) {
-            throw new IOException();
+            throw new FileNotFoundException("No case-insensitive match for '" + path + "' in " + getBasePath());
         }
         return newRelativePath;
     }
 
     private FilePathInputStream getInputStreamInner(String path) throws IOException {
-        String pathSeparator;
+        // folders use the platform separator (the code used to force '\\', so nested paths failed on Linux/macOS)
+        final String pathSeparator;
         if (!this.wrapped.isArchive() && !this.wrapped.getBasePath().toLowerCase().endsWith("tar")) {
-            pathSeparator = "\\\\";
-            path = path.replaceAll("/", "\\\\");
+            pathSeparator = File.separator;
+            path = path.replace('/', File.separatorChar);
         } else {
             pathSeparator = "/";
         }
@@ -301,6 +314,9 @@ class VirtualDirWrapper extends VirtualDirEx {
     private String findKeyFile(String key) {
         if (key == null || key.isEmpty()) {
             return null;
+        }
+        if (this.files.isEmpty()) {
+            listAll(); // the name index is filled by listAll
         }
         String ret = this.files.get(key);
         if (ret == null) {
