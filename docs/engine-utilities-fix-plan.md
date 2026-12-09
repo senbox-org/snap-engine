@@ -1,0 +1,172 @@
+# snap-engine-utilities — fix plan
+
+Source: adversarial review of all of `snap-engine-utilities` (5 reviewers, 2026-12-08, master `4fcf233df0`).
+Every BLOCKER was re-read in the current source before being listed here. Line numbers refer to that commit.
+
+## 0. Ground rules
+
+- **Branch:** snap-engine `engine-utilities-fixes` off master. Leave the unrelated uncommitted
+  `ceres-jai/.../ExpressionOpImage_1.java` change alone. Caller-side changes in microwave-toolbox go on a
+  branch of the same name (checkout stays on master between sessions).
+- **Test first:** every fix lands with a test that fails on the old code (say so in the commit message).
+- **One commit per phase step** (P1a, P1b, …) so each can be reverted alone.
+- **Output-changing fixes** (marked ⚠) change numbers that downstream regression tests may pin.
+  After each such step, run the affected microwave-toolbox tests and re-baseline only where the old
+  expectation encoded the bug; list every re-baselined test in §9.
+- **Build:** `mvn -o -pl snap-engine-utilities -am install`, then `mvn -o test` in the affected
+  microwave-toolbox modules. (Plain `-o`; do not pass `-Dmaven.repo.local`.)
+- **After the last phase:** run a fresh `/adversarial-review` on the changed files, then fix what it finds (§8b).
+
+Size: S ≤ ½ day, M ≤ 2 days, L > 2 days.
+
+---
+
+## Phase 1 — Fix the test harness first (the safety net for everything else)
+
+**Why first:** `TestUtils.compareMetadata` cannot fail, so it would hide regressions from every later phase.
+
+| ID | Where | Fix | Test | Size |
+|---|---|---|---|---|
+| P1a | `util/TestUtils.java:339-345` | Compare `expectedAttrib.getData()` with `result.getData()`, not the test value with itself. | Negative test: one differing attribute must throw. | S |
+| P1b | `TestUtils.java:412, 469` | NaN-aware compare: NaN vs NaN is equal, NaN vs a number fails. Add a relative tolerance alongside the absolute one. | NaN vs 1.0 fails; NaN vs NaN passes. | S |
+| P1c | `TestUtils.java:148, 65` | Remove the dead `FailOnAllNoData` gate. With `verifyBandData`, actually check for at least one non-no-data pixel. | A product with an all-no-data band fails. | S |
+| P1d | `TestUtils.java:385-392, 432-453` | Compare all bands. Sample a stratified grid (corners, edges, centre) instead of one 50×50 window at (40,40). Handle products smaller than 90 px. Dispose the expected product. Null-check `reader2`. | A 60×60 product works; a mismatch on band 2 is detected. | M |
+| P1e | `TestUtils.java:327, 303` | Don't sort the caller's exemption list in place. A missing attribute must fail and must not default to 0. | — | S |
+| P1f | Existing tests | Fix the tests that check nothing: `TestInputProductValidator` (add `fail()`, fix the message string, synthetic product so it isn't skipped), `TestOperatorUtils.test_addSelectedBands_handles_mismatched…` (stub the right call), `TileGeoreferencingTest` (assert values), `TestSettings` (JUnit asserts, not `assert`). | — | M |
+
+**Fallout:** only 4 test classes call `compareProducts` (3 in `rstb-op-polarimetric-tools`, 1 in snap-core;
+the review's "~15" was an overcount). Run them; any new failure is a real metadata difference to triage, not to suppress.
+
+---
+
+## Phase 2 — Security
+
+| ID | Where | Fix | Test | Size |
+|---|---|---|---|---|
+| P2a | New helper `util/PathUtils.resolveWithin(Path base, String entryName)` | Normalise the path and reject results that are absolute, contain `..`, or escape `base` (IOException). | Unit tests: `../x`, `/abs`, `C:\x`, `a/../../x`, `a/./b`. | S |
+| P2b | `ZipUtils.java:153`, `FileHelper.java:217`, `VirtualDirTgz.java:193-214`, `AbstractVirtualPath` `resolve(child)` | Route every archive-entry → file mapping through P2a. | Zip and tar fixtures with a `../evil` entry: nothing is written outside the destination, and the call throws. | S |
+| P2c | Same extract paths | Add a zip/tar bomb guard: configurable maximum total extracted bytes and entry count (default e.g. 64 GB / 1 M entries, via a `snap.engine.archive.*` property). | Small fixture with the limit set low. | S |
+| P2d | `snap-core/.../dataop/downloadable/XMLSupport.java:61-90` (cross-module, 30 callers) | Harden `DocumentBuilderFactory`: turn off external general and parameter entities and `load-external-dtd`, set `ACCESS_EXTERNAL_DTD/SCHEMA = ""`, and turn on `FEATURE_SECURE_PROCESSING`. **Do not** set `disallow-doctype-decl`: some product XMLs carry a DOCTYPE, and rejecting it would break readers. | An XXE fixture is not expanded. Product XMLs that have a DOCTYPE still load (run the reader tests). | S |
+| P2e | `etc/snap.auxdata.properties` (both copies) + code defaults in callers | Switch `http://step.esa.int/...` to `https://`. Check each host answers on https first (step.esa.int already does, see the EGM2008 upload). Leave hosts without https as they are and list them in §9. Also sync the stale module copy with `snap-engine/etc`. | A properties test: no `http://step.esa.int`, and the two copies match. | S |
+| P2f | `util/CryptoUtils.java` + `snap-product-library-v2/.../RepositoriesCredentialsPersistence.java:184-342` | **Per D1: document only.** Javadoc says obfuscation, not encryption. `decrypt` uses UTF-8 (not the platform charset). Use the `Cipher.*_MODE` constants. Stored format unchanged. | Round trip with non-ASCII text; a value stored by the old code still decrypts. | S |
+
+---
+
+## Phase 3 — Silent wrong science results ⚠
+
+| ID | Where | Fix | Test | Size |
+|---|---|---|---|---|
+| P3a | `gpf/ReaderUtils.java:38` | Add `"MAY"` to `MONTHS`. | `getTime` on `21-MAY-2020 10:00:00.000000` with the RISAT format. | S |
+| P3b | `datamodel/AbstractMetadata.java:576-583` | Fallback: keep the `.`, strip non-digits from the fraction, truncate or round the fraction to 6 digits, then parse. On failure, log WARNING with the input and return a **new** "no metadata" instance (also P5f). Also accept ISO `…T…Z`/offset in `parseUTC(String, DateFormat)` (`:592-608`), and drop the duplicate retry and the `catch Throwable`. | Table test: 3/6/7/9 fraction digits, the ERS `.123-456` form, ISO with `Z` and `+01:00`, garbage input. | S |
+| P3c | `gpf/TileGeoreferencing.java:112-114, 126-130` | Bounds check `0 ≤ xx < width && 0 ≤ yy < height`. In the PixelPos overload use `floor`, not an `(int)` cast, and make cached and uncached paths agree on the pixel-centre convention. Null-check `lonTPG` (`:78-82`). Stop `getPixelPos` mutating the caller's GeoPos. Log interpolation failure once at WARNING. | Query `x1+width`, a negative x, fractional and negative PixelPos; cached vs uncached agree within 1e-9°. | S |
+| P3d | `eo/GeoUtils.java:160-202` | Remove the `(float)` casts. Use `atan2(y, x)` for lon and `atan2` for lat. Handle exact poles (lon = 0, lat = ±90). Re-baseline `GeoUtilsTest`. | Round trip geo2xyz→xyz2geo < 1e-9° over a grid including the poles and ±180. | S ⚠ |
+| P3e | `GeoUtils.vincenty_*` (`:346, :439`) | Replace with an ellipsoidal inverse/direct solution (GeoTools `GeodeticCalculator` on WGS84, already on the classpath via snap-core). Remove the `-1` heading sentinel for near-coincident points (return heading 0 / NaN explicitly). Keep the method names. | Known geodesic test vectors (Karney / GeographicLib), coincident and antipodal points. | M ⚠ |
+| P3f | `gpf/FilterWindow.java:111-136` | Clamp: `sx0 = max(x0-half, 0)`, `sx1 = min(x0+w+half, width)`. Validate window strings and throw on unknown or null. | Width 1027, half 5: the penultimate tile gets a 3-column right margin. Tiled result equals untiled. | S ⚠ |
+| P3g | `ReaderUtils.java:77-78, 114, 126` | Use the `INTENSITY_DB` unit on the dB band. No-data when **both** I and Q equal no-data. Escape band names with `BandArithmetic.createExternalName`. | Expression and unit assertions; I = 0, Q ≠ 0 is valid. | S ⚠ |
+| P3h | `ReaderUtils.addGeoCoding` (`:170, :203`) | Subsampling `(W-1)/(grid-1)` so the last tie point lands on pixel W-0.5, not W+0.5. | Corner geo-positions match the input corners. | S ⚠ |
+| P3i | `datamodel/Unit.java:~80-110` | Order checks most-specific first (`abs_phase` before `phase`; `centimeters`/`micrometers`/`nanometers` before `meters`; `nanoseconds` before `ns`). Match on exact or token, not `contains`. Use `Locale.ROOT`. | One assertion per constant. | S |
+| P3j | `util/VectorUtils.java:168-174` | Don't quantise class labels. A double with an integer value (`1.0`) maps to the same label as int `1`. Keep real fractional values as their own label. One padding scheme. Close the FeatureIterator (`:83/155/167`); throw a clear error on empty collections. Fix the CRS overload of `getPolygonsForOneRectangle` (use `bbox2`) or remove it. | Labels 1.0/2.0/3.0 stay distinct. Empty node → clear exception. | S ⚠ |
+| P3k | `gpf/StackUtils.java` | `getProductTimes` (`:525`) uses `findSecondaryMetadataRoot` (legacy `Slave_Metadata`) and skips elements missing `first_line_time` with a warning. Band membership (`:237, 263, 356, 398, 489, 503`) uses exact token sets, not `String.contains`. `isReferenceBand` falls back like `getReferenceBandNames` when the list is empty. Null guards at `:308, :394, :403`. | Legacy stack → 2 times. `Sigma0_VV` is not a member of `Sigma0_VV_ref_01Jan2020`. Empty `Reference_bands`. | M ⚠ |
+| P3l | `gpf/InputProductValidator.java:191-244` | `isFullPolSLC`: count **distinct** polarisations per stack member (4), not 8 bands. `isDebursted`: fail closed for S1 with missing annotation, and handle RS2 TOPS explicitly. Guard null `swathTiming`/`burstList`/`count`. Throw OperatorException, not IllegalArgumentException, for missing attributes. | A dual-pol two-date stack is not full-pol. A 2-date quad-pol stack is. Missing annotation → not debursted. | S |
+| P3m | `gpf/OperatorUtils.java:134-165` | `getPolarizationFromBandName`: token-based parse. Derived names holding two polarisations (ratios) return null instead of throwing. `getPolarisations` skips them. `Locale.ROOT`. | `Sigma0_VH_div_Sigma0_VV` → null; `_rvi` is not `rv`. | S |
+| P3n | `OperatorUtils.computeImageGeoBoundary(Product[], …)` (`:668-705`) | Antimeridian handling like the single-product version (`:481`). Null-geocoding check. All-NaN corners → OperatorException. | Two products at 179° and −179° → width of about 2°, not 358°. | S ⚠ |
+| P3o | `gpf/CommonReaders.java:55-116` | One routing function shared by `readCommonProductReader` and `findCommonProductFormat`. CSK prefix `csk` (matches `CSKS1…4_`). Only return `CosmoSkymedGDAL` when that plug-in is registered, otherwise GeoTIFF. Match `.tif`/`.tiff`. | CSG and CSKS2 `.tif` → COSMO reader when registered, GeoTIFF when not. | S |
+| P3p | `eo/LocalGeometry` callers | With P3c, out-of-tile neighbours fall back to the exact geocoding, so `SARSimulationOp:790` is correct. No change there; add a regression test on the last tile column. | — | S |
+
+---
+
+## Phase 4 — Archives, VFS and downloads (data loss, leaks, wrong files)
+
+| ID | Where | Fix | Test | Size |
+|---|---|---|---|---|
+| P4a | `dataio/VirtualDirTgz.java` | `lastIndexOf` (`:200`), or better build the target as `resolveWithin(extractDir, entryName)` directly. `exists(s)` checks the entry (`:142`). Make `ensureUnpacked` synchronized; extract into a staging dir and publish it only on success. Handle symlink and hard-link entries (resolve within the root, or skip with a warning). `listAll(Pattern...)` applies the patterns (`:317`). Don't swallow IOException in listing. Remove the dead `longLink` code. Own the extract dir only when this class created it (`:178`). | `abc/c` vs `a/c`; `exists("nope")` → false; concurrent `getFile`; failure mid-extract → next call retries; pattern filtering. | M |
+| P4b | `dataio/VirtualDirEx.java:276-283` | Inner tar: unpack into a **child** temp dir owned by the inner instance, and don't register a cleaner on the outer temp dir. Prefix inner names with the tar's path. Route `.gz` that is not `.tar.gz` to a single-file gunzip handler. Map `.tbz/.tbz2/.tar.bz2/.tar.xz` correctly (`:52-61`). Fix the `listAll()` self-recursion (`:226`). | Inner tar listed, then GC, then the outer temp files still exist; plain `x.gz`; `.tar.bz2`. | M |
+| P4c | `dataio/VirtualDirWrapper.java:123-205, 301-326` | Use `/` or `File.separator` correctly on all OSes. No `substring(lastIndexOf('.'))` without a guard. Throw FileNotFoundException when not found. `findKeyFile` populates the map itself, keys on the relative path, and drops the `startsWith` fuzzy match. | Linux-style nested lookup; name without a `.`. | S |
+| P4d | `commons/VirtualZipPath.java`, `AbstractVirtualPath.java` | Open one ZipFileSystem per instance (lazy, closed in `close()`). `getFile` on a directory entry extracts the directory or throws a clear IOException. `buildPath` must not return a path on a closed FS. Synchronise lazy temp-dir creation. Copy to temp, then atomic move. | Directory `getFile`; concurrent `getFile` of the same entry. | M |
+| P4e | `util/ZipUtils.java` | Close `ZipFile` in `findInZip`/`getRootFolder` (`:75, :93`). `createDirectories(parent)` before writing (`:155`). The exists check uses the written path; write to temp and rename (no truncated leftovers). Flatten mode: detect name collisions and throw. `isValid` checks the central directory only (no full inflate). 64 KB buffers. | Zip without directory entries; Windows delete-after-`findInZip`; flatten collision. | S |
+| P4f | `download/DownloadableContentImpl.java` | `getRemoteHttpFile` propagates failure, and `saveNewVersion` runs only after a verified download (`:115-118, :228-235`). `getFileFromZip` writes to `name.part` and renames only after a complete copy; never delete `dataFile` unless this class downloaded it (`:356-387`). Version file per instance (`remote_<name>_contentVersion.txt`). Transient errors don't set `remoteFileExists=false` permanently. Check the HTTP status and follow http→https redirects. Optional SHA-256 when the server publishes one. | Fault-injection tests: download fails → version unchanged and retried next time; entry missing → no cache file; two instances in one folder. Rewrite `DownloadFileTest.testMissingRemoteFileGivesNull`. | M |
+| P4g | `util/FileIOUtils.java:84-91` | Try `ATOMIC_MOVE` and fall back to copy+delete on `AtomicMoveNotSupportedException`. Don't follow links in move mode. Propagate NoSuchFile/AlreadyExists. Use `Pattern.quote`/`Matcher.quoteReplacement` in text replace (`:57`), and UTF-8. | Cross-volume move (temp dir on another root if available, else a mocked FS provider). | S |
+| P4h | `util/PathUtils.java:142` | Guard the no-extension case. | `"README"` → `"README"`. | S |
+| P4i | `file/FileHelper.java` (@Deprecated) | After P2b, drop the `wasSymlink` heuristic (false positives, writes beside the source zip). | — | S |
+
+---
+
+## Phase 5 — Metadata model
+
+| ID | Where | Fix | Test | Size |
+|---|---|---|---|---|
+| P5a | `datamodel/AbstractMetadata.java:700-716` | `patchMissingMetadata`: save and restore `product.isModified()` instead of forcing `false`. Write `METADATA_VERSION` after patching (one-time cost). Patch the missing elements too (`Orbit_State_Vectors`, `SRGR_Coefficients`, `Doppler_Centroid_Coefficients`). | Modified flag preserved; second call does no work; a legacy product gets the elements. | S |
+| P5b | `AbstractMetadata.java:806-961` | `getOrbitStateVectors` iterates over the child elements (tolerates gaps) and sorts by time. Getters return an empty array, and setters create the element, when it is missing. `getSRGRCoefficients` defaults `ground_range_origin`. Remove the spurious `throws Exception`. | Gap in vector names; missing elements; unsorted input. | S |
+| P5c | `AbstractMetadata.java:485-568` | Consistent `setAttribute`: create when missing for all types. Type mismatch → IllegalArgumentException with the attribute name. `setAttribute(int)` widens or throws instead of truncating into UINT8. Log via `SystemUtils.LOG`. | 99999 into a flag throws; missing int attribute is created. | S |
+| P5d | `AbstractMetadata.java:637-645` | `hasAbstractedMetadata` accepts the legacy "Abstracted Metadata" root. Rename legacy `Master_bands`/`Slave_bands` regardless of the `Slave_Metadata` root. | — | S |
+| P5e | `metadata/AbstractMetadataIO.java:111-240` | Per-attribute try/catch with WARNING (one bad value must not abort the load). Null-safe `type`. Parse array values element by element (comma/space). `Long` for large ints. Load `Original_Product_Metadata` into its own root. `parseTiePointGrids`: guards for empty grids and missing `value`. `setGeoCoding` only when lat/lon grids were added; match exact names. | Save→Load round trip (arrays, UTC, all types); missing `type`; bad value skipped. | M |
+| P5f | `AbstractMetadata.java:46` | `NO_METADATA_UTC` must not be shared mutable: return a fresh instance from `parseUTC` and the getters, and keep the constant only for equality checks (`isNoData(UTC)`). | Mutating a returned value does not change the constant. | S |
+| P5g | `datamodel/metadata/AbstractMetadata*.java` (Base, SAR, Optical, Band, Interface) | **Decision D3.** Recommended: no caller outside the module uses them (only `AbstractMetadataIO`, which depends on the datamodel class). Mark them `@Deprecated(forRemoval = true)` and fix the one live hazard: `addAbstractedMetadataHeader` must not reassign `absRoot` to the temp tree (`metadata/AbstractMetadata.java:151-156`); also apply the P5a modified-flag fix in Base. Remove in the next major release. | `TestAbstractMetadata`: a 7.0 product reads and writes through to the product. | S |
+| P5h | NO_METADATA = 99999 | **Not changed.** The sentinel is used across the whole toolbox. Document it in the class javadoc, and make `getAttributeInt/Double` messages say "has the NO_METADATA sentinel". (Real 99999 values: record in §9 as a known limitation.) | — | — |
+
+---
+
+## Phase 6 — Config, readers and helpers
+
+| ID | Where | Fix | Test | Size |
+|---|---|---|---|---|
+| P6a | `util/Settings.java:45-64` | `getPath(tag)` throws a clear exception (or returns null — check the callers) for a missing key instead of returning `/`. Add the missing `OrbitFiles.prareFTP_ERS1/2_remotePath` keys (or fix `PrareOrbitFile`). Honour `-Dkey` in `get(key)` the same way as `get(key, def)`, with `${}` expansion. Put `AuxDataPath` only when the user hasn't set it. | Missing key; `-D` override through both overloads; user `AuxDataPath` kept. | S |
+| P6b | `snap-runtime/.../EnginePreferences.resolveValue` (cross-module) | Variable-expansion cycle guard (visited set plus a depth limit) → IllegalStateException naming the cycle. | `a=${b}`, `b=${a}`; `a=x${a}`. | S |
+| P6c | `util/ResourceUtils.java:36-66` | `loadProperties(String)`: an absolute or existing filesystem path loads from the filesystem; otherwise it is a module resource. `loadProperties(InputStream)` propagates IOException. `deleteFile` uses `Files.walkFileTree` without following links. | Absolute path while running from a jar (test with a zipfs code base); a symlink inside the tree is not followed. | S |
+| P6d | `dataio/readers/BaseProductReaderPlugIn.java:51-136` | Make the cache a `ConcurrentHashMap` keyed by (absolute path, mtime, size), bounded LRU. Wrap the whole qualification body so nothing escapes (catch Exception, not Throwable). Close the VirtualDir (try-with-resources). `relativize` in `listFiles` (`:206`). Synchronise the file-filter map. Atomic palette copy. | Replaced archive is re-listed; malformed zip → UNABLE, not an exception; concurrent calls. | M |
+| P6e | `dataio/readers/ProductContentEnforcer.java:103-156` | Drop `toLowerCase()` (the patterns are already CASE_INSENSITIVE); else use `Locale.ROOT`. Return a copy from `getMinimalFilePatternList`, never null. | Run under `Locale.forLanguageTag("tr")`. | S |
+| P6f | `OperatorUtils.getSourceBands` (`:386-391`) | **Per D2: warn and continue.** Log a WARNING per missing name (band + product). Correct the javadoc (drop `@throws`). | Missing name → result without it, and one WARNING logged. | S |
+| P6g | `OperatorUtils.addSelectedBands` (`:518-582`) | Null-check `absRoot`. Support imaginary-before-real ordering. Check that I and Q share a polarisation and suffix. Don't relabel a null unit as amplitude. Remove the unreachable `isPolsar` branch. Widen int16 I/Q to FLOAT32, not INT32. | Imaginary first; mismatched I/Q pair → error. | S |
+| P6h | `OperatorUtils` minors | `getAllTileRectangles` margin edge case; `addGeoCoding` subsampling ≥ 1; `getTargetDimensions` compares width and height; `catchOperatorException` logs via LOG and rethrows Errors. | — | S |
+| P6i | `gpf/TestProcessor.java:147-167, 308-311`; `gpf/RecursiveProcessor.java:47-60` | Choose the reader per file (reset each iteration). Dispose products and operators. Unique temp output name. Null-safe message check. | Folder with two formats → both processed. | S |
+| P6j | `util/Maths.java:205-212, 296-306` | `lagrangeWeight`: throw on out-of-range input (no caller relies on extrapolation). `lagrangeEightOrderInterpolation`: assert length 9. Restore the bicubic shape checks. | Lagrange tests including the throw. | S |
+| P6k | `util/ProductFunctions.java:87-98, 220-239` | Make the recursive scan actually recurse (include folders). Fix the statistics string (brackets, GiB vs GB). `LC8` match in lower case. | — | S |
+| P6l | `ReaderUtils` minors | `getLineTimeInterval` with height 1; `findExtensionForFormat` with an unknown format; `getPathFromInput` must not throw from qualification. | — | S |
+
+---
+
+## Phase 7 — Performance and memory (after correctness, measured)
+
+| ID | Item | Measure |
+|---|---|---|
+| P7a | `VirtualDirTgz`: index the archive once (entry → offset for uncompressed tar; for tgz, extract on demand, stopping at the requested entry) instead of full extraction on first access and re-gunzip per listing. | First `getFile` of a small manifest from a multi-GB `.tar.gz`: time and temp bytes. |
+| P7b | Reader probing: zips listed from the central directory (`ZipFile`, not a zipfs walk). Tgz probing reads only the header block(s). No VFS full download during `getDecodeQualification` — list remotely, or qualify by name. | Probe time over a folder of 50 products. |
+| P7c | `VirtualZipPath`: one FS per instance (P4d). | Calls per `getFile` before and after. |
+| P7d | Allocations in the hot path: `LocalGeometry` and `GeoPos` per pixel in terrain correction; `weights()` arrays and per-cell arrays in `CrsTileGeoPosInterpolator`; `new PixelPos` on the `TileGeoreferencing` fallback. | JFR allocation profile on one TC tile. |
+| P7e | `StackUtils`: precompute a `Set<String>` of secondary band names per product during initialize (P3k makes this natural). | 100-date stack initialize time. |
+
+---
+
+## Phase 8 — Test gaps not already covered above
+
+- `CrsTileGeoPosInterpolator`: a case that actually runs refinement (e.g. a Lambert or polar-stereographic tile
+  sized so cells split but stay finite); NaN or out-of-domain corners (orthographic disk edge); `interpolate=false`;
+  `computePixels` throwing → fallback. Fix `utmTileSpanningZoneEdge`, which claims to force refinement but goes all-exact.
+- `GeoUtils.computeAccurateXYZ`: convergence and a singular Jacobian (throw a clear exception, log non-convergence).
+- Unit tests for classes with none: ZipUtils, FileIOUtils, PathUtils, VirtualZipPath, VirtualDirPath, CommonReaders,
+  ReaderUtils, BaseProductReaderPlugIn, ProductContentEnforcer, CryptoUtils, VectorUtils, ResourceUtils,
+  ProductFunctions, FilterWindow, LocalGeometry, Unit, datamodel `AbstractMetadata`, AbstractMetadataIO.
+
+---
+
+## Decisions (Luis, 2026-12-08)
+
+- **D1 — credential storage (P2f): leave as-is and document.** P2f shrinks to: javadoc on `CryptoUtils` and
+  `RepositoriesCredentialsPersistence` stating this is obfuscation, not encryption (the key is derived from the
+  repository name stored beside it), so the credentials file must be protected by file permissions. Also fix the
+  platform-charset `new String(...)` in `decrypt` (use UTF-8) and replace the magic `init(1/2)` with the
+  `Cipher.ENCRYPT_MODE/DECRYPT_MODE` constants. These two changes don't change the stored values. Size S.
+- **D2 — `getSourceBands` with a missing band (P6f): log a WARNING and continue.** Fix the javadoc to match
+  (no `@throws`). Log once per missing name, naming the band and the product. The existing "no bands at all"
+  error in `addSelectedBands` stays.
+- **D3 — parallel `datamodel/metadata/AbstractMetadata*` API (P5g): deprecate for removal + minimal fix**, as written in P5g.
+- **D4 — output-changing fixes (⚠): all in this pass**, re-baselining only the tests whose expectation encoded the bug; list each one in §9.
+
+## Order and estimate
+
+P1 → P2 → P3 → P4 → P5 → P6 → P7, with P8 tests written alongside each step. Roughly:
+P1 2 d, P2 2-3 d, P3 4-5 d, P4 4 d, P5 2-3 d, P6 3 d, P7 3 d → **about 4 weeks** of focused work, plus a review round.
+
+## §9 Implementation notes
+
+(Dated entries go here as work proceeds: deviations from this plan, re-baselined tests, hosts left on http, known limitations.)
