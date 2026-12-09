@@ -121,15 +121,14 @@ public class VirtualZipPathTest {
     @Test
     public void testCopiesAreLimited() throws Exception {
         final Path zip = createZip();   // meta.xml 4 bytes, img.bin 100,000 bytes
+        final String previous = System.getProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY);
         System.setProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY, "50000");
-        final VirtualZipPath dir;
+        final VirtualZipPath dir = new VirtualZipPath(zip, true);
         try {
-            dir = new VirtualZipPath(zip, true);
-        } finally {
-            System.clearProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY);
-        }
-        try {
-            assertTrue(dir.getFile("PROD/meta.xml").isFile());
+            for (int i = 0; i < 20; i++) {
+                // a budget per request: a long-lived instance never runs out (20 x 4 bytes, each request well within)
+                assertTrue(dir.getFile("PROD/meta.xml").isFile());
+            }
             try {
                 dir.getFile("PROD");   // the directory copy takes the whole subtree
                 fail("100,000 bytes with a 50,000 byte limit");
@@ -137,7 +136,16 @@ public class VirtualZipPathTest {
                 assertTrue(e.getMessage(), e.getMessage().contains(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY));
             }
             assertFalse("no partial file under the final name", new File(dir.getTempDir(), "PROD/data/img.bin").exists());
+            try (java.util.stream.Stream<Path> files = Files.walk(dir.getTempDir().toPath())) {
+                assertFalse("no temporary .part file left", files.anyMatch(p -> p.toString().endsWith(".part")));
+            }
+            assertTrue("still usable after a refused request", dir.getFile("PROD/meta.xml").isFile());
         } finally {
+            if (previous == null) {
+                System.clearProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY);
+            } else {
+                System.setProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY, previous);
+            }
             dir.close();
         }
     }

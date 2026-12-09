@@ -88,11 +88,6 @@ public abstract class AbstractVirtualPath extends VirtualDir {
     /** one lock per local target, so concurrent requests for the same entry don't truncate each other */
     private final ConcurrentHashMap<Path, Object> copyLocks = new ConcurrentHashMap<>();
 
-    /**
-     * Total size and number of the files this instance copies out of the archive (a deflate bomb, or a directory
-     * copy of a huge archive, must not fill the disk). Guarded by itself.
-     */
-    private final ExtractionLimits copyLimits = ExtractionLimits.fromSystemProperties();
 
     /**
      * Returns the entry itself, or - when this instance copies files on the local disk - a local copy of it inside
@@ -104,10 +99,14 @@ public abstract class AbstractVirtualPath extends VirtualDir {
             // do not copy the file from the zip archive on the local disk
             return entryPath;
         }
+        ensureOpen();
         childRelativePath = stripLeadingSeparators(childRelativePath);
+        // the size and number of files one request may copy out of the archive (a deflate bomb, or a directory copy
+        // of a huge archive, must not fill the disk); per request, so a long-lived instance never runs out of it
+        final ExtractionLimits limits = ExtractionLimits.fromSystemProperties();
         if (Files.isRegularFile(entryPath)) {
             final Path localFilePath = PathUtils.resolveWithin(makeLocalTempFolder(), childRelativePath);
-            copyIfNeeded(entryPath, localFilePath);
+            copyIfNeeded(entryPath, localFilePath, limits);
             return localFilePath;
         }
         if (Files.isDirectory(entryPath)) {
@@ -123,7 +122,7 @@ public abstract class AbstractVirtualPath extends VirtualDir {
                     if (Files.isDirectory(p)) {
                         Files.createDirectories(local);
                     } else if (Files.isRegularFile(p)) {
-                        copyIfNeeded(p, local);
+                        copyIfNeeded(p, local, limits);
                     }
                 }
             }
@@ -141,14 +140,13 @@ public abstract class AbstractVirtualPath extends VirtualDir {
         return name.substring(i);
     }
 
-    private void copyIfNeeded(final Path entryPath, final Path localFilePath) throws IOException {
+    private void copyIfNeeded(final Path entryPath, final Path localFilePath, final ExtractionLimits limits)
+            throws IOException {
         final Object lock = copyLocks.computeIfAbsent(localFilePath, k -> new Object());
         synchronized (lock) {
             ensureOpen();
             if (FileHelper.canCopyOrReplaceFile(entryPath, localFilePath)) {
-                synchronized (copyLimits) {
-                    copyLimits.addEntry(entryPath.toString());
-                }
+                limits.addEntry(entryPath.toString());
                 final Path parentFolder = localFilePath.getParent();
                 if (logger.isLoggable(Level.FINE)) {
                     logger.log(Level.FINE, "Copy file '" + entryPath + "' to local folder '" + parentFolder + "'.");
@@ -162,9 +160,7 @@ public abstract class AbstractVirtualPath extends VirtualDir {
                         final byte[] buffer = new byte[64 * 1024];
                         int n;
                         while ((n = in.read(buffer)) > 0) {
-                            synchronized (copyLimits) {
-                                copyLimits.addBytes(n);   // counts what is really inflated, not the declared size
-                            }
+                            limits.addBytes(n);   // counts what is really inflated, not the declared size
                             out.write(buffer, 0, n);
                         }
                     }

@@ -430,18 +430,28 @@ public class VirtualDirTgzTest {
     }
 
     /** runs the body with the archive limits set through the system properties, as in production */
-    private static void withLimits(final long maxBytes, final long maxEntries, final ThrowingRunnable body) throws Exception {
+    static void withLimits(final long maxBytes, final long maxEntries, final ThrowingRunnable body) throws Exception {
+        final String bytes = System.getProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY);
+        final String entries = System.getProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_ENTRIES_PROPERTY);
         System.setProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY, Long.toString(maxBytes));
         System.setProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_ENTRIES_PROPERTY, Long.toString(maxEntries));
         try {
             body.run();
         } finally {
-            System.clearProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY);
-            System.clearProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_ENTRIES_PROPERTY);
+            restore(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY, bytes);
+            restore(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_ENTRIES_PROPERTY, entries);
         }
     }
 
-    private interface ThrowingRunnable {
+    private static void restore(final String key, final String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
+
+    interface ThrowingRunnable {
         void run() throws Exception;
     }
 
@@ -528,8 +538,9 @@ public class VirtualDirTgzTest {
         try {
             dir.getFile("a.txt");
             fail();
-        } catch (IOException expected) {
-            // ok
+        } catch (IOException e) {
+            // was read as a plain tar from the half-consumed stream
+            assertTrue(e.getMessage(), e.getMessage().contains("Unable to decompress"));
         } finally {
             dir.close();
         }

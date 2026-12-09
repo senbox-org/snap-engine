@@ -40,8 +40,9 @@ import java.util.logging.Level;
 import java.util.regex.Pattern;
 
 /**
- * Implementation of a virtual directory representing the contents of a tar, tar.gz, tar.bz2, tar.xz or a single
- * gzip-compressed file.
+ * Implementation of a virtual directory representing the contents of a tar, tar.gz, tar.bz2 or a single
+ * gzip-compressed file. (xz needs a library that is not on SNAP's class path; such archives are reported as not
+ * decompressible.)
  * <p>
  * The archive is extracted to a temporary folder on first access to a file. Every entry is confined to that folder
  * (entries with {@code ..} or absolute names are rejected). Symbolic-link entries are skipped; hard-link entries are
@@ -90,13 +91,6 @@ public class VirtualDirTgz extends VirtualDirEx {
                 lcName.endsWith(".tar.bz2") || lcName.endsWith(".tbz2");
     }
 
-    /**
-     * @return true for tar.xz / txz names
-     */
-    public static boolean isTxz(String filename) {
-        final String lcName = filename.toLowerCase(Locale.ROOT);
-        return lcName.endsWith(".tar.xz") || lcName.endsWith(".txz");
-    }
 
     @Override
     public String getBasePath() {
@@ -215,7 +209,7 @@ public class VirtualDirTgz extends VirtualDirEx {
     @Override
     public boolean isCompressed() {
         final String fileName = archiveFile.getFileName().toString();
-        return isTgz(fileName) || isTbz(fileName) || isTxz(fileName) || isGz(fileName);
+        return isTgz(fileName) || isTbz(fileName) || isGz(fileName);
     }
 
     @Override
@@ -415,7 +409,7 @@ public class VirtualDirTgz extends VirtualDirEx {
     }
 
     /**
-     * Opens the archive: decompresses (gzip, bzip2, xz, ... auto-detected) if needed, then reads it as tar. A
+     * Opens the archive: decompresses (gzip, bzip2, ... auto-detected) if needed, then reads it as tar. A
      * compressed file that does not hold a tar archive is presented as one file named after the archive without its
      * compression extension.
      */
@@ -433,8 +427,10 @@ public class VirtualDirTgz extends VirtualDirEx {
                 try {
                     raw = new BufferedInputStream(new CompressorStreamFactory().createCompressorInputStream(format, file));
                 } catch (CompressorException e) {
-                    // a damaged compressed header: not a plain tar to be read from a half-consumed stream
-                    throw new IOException("Damaged " + format + " archive " + archiveFile + ": " + e.getMessage(), e);
+                    // a damaged header or a format without its library (xz): not a plain tar to be read from a
+                    // half-consumed stream
+                    throw new IOException("Unable to decompress the " + format + " archive " + archiveFile + ": "
+                            + e.getMessage(), e);
                 }
             }
             raw.mark(TAR_HEADER_SIZE);

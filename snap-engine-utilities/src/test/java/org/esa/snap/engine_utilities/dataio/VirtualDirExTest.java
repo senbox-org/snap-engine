@@ -32,11 +32,14 @@ public class VirtualDirExTest {
 
     @Test
     public void testArchiveRouting() throws Exception {
-        for (String name : new String[]{"a.tar", "a.tgz", "a.tar.gz", "a.tbz", "a.tar.bz2", "a.tbz2", "a.tar.xz", "a.txz", "a.gz"}) {
+        for (String name : new String[]{"a.tar", "a.tgz", "a.tar.gz", "a.tbz", "a.tar.bz2", "a.tbz2", "a.gz"}) {
             assertTrue(name, VirtualDirEx.isTarOrCompressedFile(name));
             assertTrue(name, VirtualDirEx.isPackedFile(new File(name).toPath()));
         }
         assertFalse(VirtualDirEx.isTarOrCompressedFile("a.zip"));
+        // xz is not supported (its library is not on the class path): not routed, as on master
+        assertFalse(VirtualDirEx.isTarOrCompressedFile("a.tar.xz"));
+        assertFalse(VirtualDirEx.isTarOrCompressedFile("a.txz"));
         assertFalse(VirtualDirEx.isPackedFile(new File("a.xml").toPath()));
 
         final Path tbz = tmp.getRoot().toPath().resolve("p.tar.bz2");
@@ -87,6 +90,32 @@ public class VirtualDirExTest {
             assertTrue("the zip's extracted file must survive", meta.isFile());
             assertEquals("<m/>", new String(Files.readAllBytes(meta.toPath()), StandardCharsets.UTF_8));
         }
+    }
+
+    /** the copy of an inner tar used to be deleted and copied again (and counted again) by every listing */
+    @Test
+    public void testRepeatedListingOfAnInnerTarKeepsWorking() throws Exception {
+        final Path innerTar = VirtualDirTgzTest.createTar(tmp.getRoot().toPath().resolve("data2.tar"), false,
+                                                          "inner/a.txt", "A");
+        final long tarSize = Files.size(innerTar);
+        final Path zip = tmp.getRoot().toPath().resolve("p2.zip");
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(zip))) {
+            out.putNextEntry(new ZipEntry("PROD/meta.xml"));
+            out.write("<m/>".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+            out.putNextEntry(new ZipEntry("PROD/data.tar"));
+            out.write(Files.readAllBytes(innerTar));
+            out.closeEntry();
+        }
+        VirtualDirTgzTest.withLimits(2 * tarSize, 1000, () -> {
+            try (VirtualDirEx dir = VirtualDirEx.build(zip)) {
+                for (int i = 0; i < 6; i++) {
+                    final List<String> all = Arrays.asList(dir.listAll());
+                    assertTrue(i + ": " + all, all.contains("inner/a.txt"));
+                }
+                assertTrue(dir.getFile("PROD/meta.xml").isFile());
+            }
+        });
     }
 
     @Test

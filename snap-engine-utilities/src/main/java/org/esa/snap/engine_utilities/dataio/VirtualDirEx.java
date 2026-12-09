@@ -60,8 +60,7 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
         add(".lzh");
         add(".tbz");
         add(".tbz2");
-        add(".xz");
-        add(".txz");
+        // no .xz/.txz: the xz library is not on SNAP's class path, so such archives could not be opened
     }};
 
     private int depth;
@@ -151,13 +150,13 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
     }
 
     /**
-     * @return true for names handled by {@link VirtualDirTgz}: tar, tar.gz/tgz, tar.bz2/tbz, tar.xz/txz and single
-     * gzip/bzip2/xz-compressed files
+     * @return true for names handled by {@link VirtualDirTgz}: tar, tar.gz/tgz, tar.bz2/tbz and single
+     * gzip/bzip2-compressed files
      */
     static boolean isTarOrCompressedFile(String fileName) {
         final String lc = fileName.toLowerCase(java.util.Locale.ROOT);
-        return VirtualDirTgz.isTgz(lc) || VirtualDirTgz.isTbz(lc) || VirtualDirTgz.isTxz(lc) || isTar(lc) || isGz(lc)
-                || lc.endsWith(".bz2") || lc.endsWith(".bz") || lc.endsWith(".xz");
+        return VirtualDirTgz.isTgz(lc) || VirtualDirTgz.isTbz(lc) || isTar(lc) || isGz(lc)
+                || lc.endsWith(".bz2") || lc.endsWith(".bz");
     }
 
     /**
@@ -283,15 +282,15 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
                     public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                         String zipEntryPath = remoteFirstSeparatorIfExists(file.toString());
                         if (isTar(zipEntryPath)) {
-                            // list the inner tar without extracting it; the copy of the tar is removed afterwards.
-                            // (The names are listed relative to the tar, as before.)
+                            // list the inner tar without extracting it. (The names are listed relative to the tar,
+                            // as before.) The local copy stays in this instance's temporary folder, deleted on
+                            // close: deleting it here made every listing copy the tar again, and removed a copy a
+                            // caller may have fetched with getFile.
                             File temporaryFile = getFile(zipEntryPath);
                             try (VirtualDirTgz innerTar = new VirtualDirTgz(temporaryFile.toPath())) {
                                 for (String innerFile : innerTar.listAll(patterns)) {
                                     filesAndFolders.add(innerFile);
                                 }
-                            } finally {
-                                temporaryFile.delete();
                             }
                         } else {
                             if (matchFilters(zipEntryPath, patterns)) {
