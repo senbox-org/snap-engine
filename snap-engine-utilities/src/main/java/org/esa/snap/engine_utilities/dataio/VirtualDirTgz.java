@@ -386,8 +386,14 @@ public class VirtualDirTgz extends VirtualDirEx {
 
     private Map<String, Boolean> getEntryIndex() throws IOException {
         synchronized (state) {
+            if (state.closed) {
+                throw new IOException("Virtual directory " + archiveFile + " has been closed");
+            }
             if (entryIndex == null) {
                 final Map<String, Boolean> index = new LinkedHashMap<>();
+                // the index is built while a file is merely probed (open dialog, reader plug-ins): bound it like an
+                // extraction, so millions of empty entries can't exhaust the heap
+                final ExtractionLimits limits = ExtractionLimits.fromSystemProperties();
                 try (ArchiveReader reader = openArchive()) {
                     if (reader.singleFileName != null) {
                         index.put(reader.singleFileName, Boolean.FALSE);
@@ -395,6 +401,7 @@ public class VirtualDirTgz extends VirtualDirEx {
                         TarArchiveEntry entry;
                         while ((entry = reader.tar.getNextEntry()) != null) {
                             final String name = normalizeEntryName(entry.getName());
+                            limits.addEntry(name);
                             if (!name.isEmpty() && !entry.isSymbolicLink()) {
                                 index.put(name, entry.isDirectory());
                             }
@@ -413,27 +420,39 @@ public class VirtualDirTgz extends VirtualDirEx {
      * compression extension.
      */
     private ArchiveReader openArchive() throws IOException {
-        InputStream raw = new BufferedInputStream(Files.newInputStream(archiveFile));
-        boolean compressed = false;
+        final InputStream file = new BufferedInputStream(Files.newInputStream(archiveFile));
         try {
-            final String format = CompressorStreamFactory.detect(raw);
-            raw = new BufferedInputStream(new CompressorStreamFactory().createCompressorInputStream(format, raw));
-            compressed = true;
-        } catch (CompressorException | IllegalArgumentException notCompressed) {
-            // plain tar
+            String format = null;
+            try {
+                format = CompressorStreamFactory.detect(file);   // only peeks (mark/reset)
+            } catch (CompressorException | IllegalArgumentException notCompressed) {
+                // plain tar
+            }
+            InputStream raw = file;
+            if (format != null) {
+                try {
+                    raw = new BufferedInputStream(new CompressorStreamFactory().createCompressorInputStream(format, file));
+                } catch (CompressorException e) {
+                    // a damaged compressed header: not a plain tar to be read from a half-consumed stream
+                    throw new IOException("Damaged " + format + " archive " + archiveFile + ": " + e.getMessage(), e);
+                }
+            }
+            raw.mark(TAR_HEADER_SIZE);
+            final byte[] header = new byte[TAR_HEADER_SIZE];
+            int n = 0;
+            int r;
+            while (n < header.length && (r = raw.read(header, n, header.length - n)) > 0) {
+                n += r;
+            }
+            raw.reset();
+            if (format != null && !TarArchiveInputStream.matches(header, n)) {
+                return new ArchiveReader(raw, singleFileName(archiveFile.getFileName().toString()));
+            }
+            return new ArchiveReader(raw, null);
+        } catch (IOException | RuntimeException e) {
+            file.close();   // the archive must not stay open (and locked on Windows)
+            throw e;
         }
-        raw.mark(TAR_HEADER_SIZE);
-        final byte[] header = new byte[TAR_HEADER_SIZE];
-        int n = 0;
-        int r;
-        while (n < header.length && (r = raw.read(header, n, header.length - n)) > 0) {
-            n += r;
-        }
-        raw.reset();
-        if (compressed && !TarArchiveInputStream.matches(header, n)) {
-            return new ArchiveReader(raw, singleFileName(archiveFile.getFileName().toString()));
-        }
-        return new ArchiveReader(raw, null);
     }
 
     private static String singleFileName(final String archiveName) {

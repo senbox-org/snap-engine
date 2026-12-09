@@ -164,7 +164,13 @@ public class PathUtils {
             throw new IOException("Archive entry has an absolute path: " + entryName);
         }
         final Path normalizedBase = base.toAbsolutePath().normalize();
-        final Path resolved = normalizedBase.resolve(name).normalize();
+        final Path resolved;
+        try {
+            resolved = normalizedBase.resolve(name).normalize();
+        } catch (java.nio.file.InvalidPathException e) {
+            // e.g. "a:b" or '<' on Windows: an IOException like every other unusable entry name
+            throw new IOException("Archive entry has a name that is not valid here: " + entryName, e);
+        }
         if (!resolved.startsWith(normalizedBase)) {
             throw new IOException("Archive entry escapes the extraction directory: " + entryName);
         }

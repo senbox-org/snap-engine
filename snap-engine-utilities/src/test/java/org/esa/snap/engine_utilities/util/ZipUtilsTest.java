@@ -169,10 +169,17 @@ public class ZipUtilsTest {
         assertEquals(base.toAbsolutePath().normalize().resolve("a/b"), PathUtils.resolveWithin(base, "a/./b"));
         assertEquals(base.toAbsolutePath().normalize().resolve("b"), PathUtils.resolveWithin(base, "a/../b"));
         assertEquals(base.toAbsolutePath().normalize().resolve("a/b"), PathUtils.resolveWithin(base, "a\\b"));
-        for (String bad : new String[]{"../x", "/abs", "C:\\x", "c:/x", "a/../../x", "..\\x", ""}) {
+        final boolean windows = java.io.File.separatorChar == '\\';
+        // "\\\\srv\\share" (UNC) and "\\x" (leading backslash) are absolute; on Windows "a/b:c.txt" and "a<b" are
+        // not valid names (InvalidPathException, an unchecked exception, used to escape)
+        final String[] bad = windows
+                ? new String[]{"../x", "/abs", "C:\\x", "c:/x", "a/../../x", "..\\x", "", "\\\\srv\\share\\x", "\\x",
+                               "a/b:c.txt", "a<b"}
+                : new String[]{"../x", "/abs", "C:\\x", "c:/x", "a/../../x", "..\\x", "", "\\\\srv\\share\\x", "\\x"};
+        for (String name : bad) {
             try {
-                PathUtils.resolveWithin(base, bad);
-                fail("must reject '" + bad + "'");
+                PathUtils.resolveWithin(base, name);
+                fail("must reject '" + name + "'");
             } catch (IOException expected) {
                 // ok
             }

@@ -428,4 +428,111 @@ public class VirtualDirTgzTest {
         org.esa.snap.engine_utilities.util.ZipUtils.unzip(zip, dest, true);   // <name><random>.part was too long
         assertTrue(Files.exists(dest.resolve(name.toString())));
     }
+
+    /** runs the body with the archive limits set through the system properties, as in production */
+    private static void withLimits(final long maxBytes, final long maxEntries, final ThrowingRunnable body) throws Exception {
+        System.setProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY, Long.toString(maxBytes));
+        System.setProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_ENTRIES_PROPERTY, Long.toString(maxEntries));
+        try {
+            body.run();
+        } finally {
+            System.clearProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY);
+            System.clearProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_ENTRIES_PROPERTY);
+        }
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+
+    @Test
+    public void testExtractionLimitsOnTheTarPath() throws Exception {
+        final Path root = tmp.newFolder("limits").toPath();
+        final Path tgz = createTar(root.resolve("p.tar.gz"), true, "a.txt", "0123456789", "b.txt", "0123456789",
+                                   "c.txt", "0123456789");
+        withLimits(15, 100, () -> {
+            final VirtualDirTgz dir = new VirtualDirTgz(tgz);
+            try {
+                dir.getFile("a.txt");
+                fail("30 bytes with a 15 byte limit");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY));
+            } finally {
+                dir.close();
+            }
+        });
+        withLimits(1000, 2, () -> {
+            final VirtualDirTgz dir = new VirtualDirTgz(tgz);
+            try {
+                dir.getFile("a.txt");
+                fail("3 entries with a limit of 2");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_ENTRIES_PROPERTY));
+            } finally {
+                dir.close();
+            }
+        });
+        withLimits(1000, 100, () -> {
+            final VirtualDirTgz dir = new VirtualDirTgz(tgz);
+            try {
+                assertEquals("0123456789", read(dir.getFile("c.txt")));
+            } finally {
+                dir.close();
+            }
+        });
+    }
+
+    @Test
+    public void testEntryIndexIsBounded() throws Exception {
+        final Path root = tmp.newFolder("index").toPath();
+        final Path tgz = createTar(root.resolve("p.tgz"), true, "a", "1", "b", "2", "c", "3", "d", "4", "e", "5");
+        withLimits(1000, 2, () -> {
+            final VirtualDirTgz dir = new VirtualDirTgz(tgz);
+            try {
+                // probing lists the archive: a crafted one with millions of entries used to fill the heap here
+                dir.listAllFiles();
+                fail("5 entries with a limit of 2");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_ENTRIES_PROPERTY));
+            } finally {
+                dir.close();
+            }
+            assertFalse(new VirtualDirTgz(tgz).exists("a"));   // logged, not thrown
+        });
+    }
+
+    @Test
+    public void testClosedInstanceNoLongerListsOrProbes() throws Exception {
+        final Path root = tmp.newFolder("closedList").toPath();
+        final Path tar = createTar(root.resolve("p.tar"), false, "a.txt", "A");
+        final VirtualDirTgz dir = new VirtualDirTgz(tar);
+        assertTrue(dir.exists("a.txt"));
+        dir.close();
+        assertFalse(dir.exists("a.txt"));
+        try {
+            dir.listAllFiles();
+            fail();
+        } catch (IOException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("closed"));
+        }
+    }
+
+    @Test
+    public void testDamagedCompressedHeaderIsAnErrorNotAPlainTar() throws Exception {
+        final Path root = tmp.newFolder("damaged").toPath();
+        final Path tgz = createTar(root.resolve("p.tar.gz"), true, "a.txt", "A");
+        final byte[] bytes = Files.readAllBytes(tgz);
+        bytes[3] = (byte) 0xE0;   // reserved gzip FLG bits: the header can't be decoded
+        Files.write(tgz, bytes);
+        final VirtualDirTgz dir = new VirtualDirTgz(tgz);
+        try {
+            dir.getFile("a.txt");
+            fail();
+        } catch (IOException expected) {
+            // ok
+        } finally {
+            dir.close();
+        }
+        Files.delete(tgz);   // the archive was closed (Windows would refuse otherwise)
+    }
 }

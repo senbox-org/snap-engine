@@ -100,4 +100,58 @@ public class VirtualZipPathTest {
         assertEquals("a", AbstractVirtualPath.stripLeadingSeparators("a"));
         assertEquals("", AbstractVirtualPath.stripLeadingSeparators("/"));
     }
+
+    @Test
+    public void testUseAfterCloseLeavesNoTemporaryFolder() throws Exception {
+        final VirtualZipPath dir = new VirtualZipPath(createZip(), true);
+        final File copy = dir.getFile("PROD/meta.xml");
+        final File tempDir = dir.getTempDir();
+        assertTrue(copy.isFile());
+        dir.close();
+        assertFalse(tempDir.exists());
+        try {
+            dir.getFile("PROD/meta.xml");
+            fail("used to copy the entry into a new temporary folder that was never deleted");
+        } catch (IOException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("closed"));
+        }
+        assertNull(dir.getTempDir());
+    }
+
+    @Test
+    public void testCopiesAreLimited() throws Exception {
+        final Path zip = createZip();   // meta.xml 4 bytes, img.bin 100,000 bytes
+        System.setProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY, "50000");
+        final VirtualZipPath dir;
+        try {
+            dir = new VirtualZipPath(zip, true);
+        } finally {
+            System.clearProperty(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY);
+        }
+        try {
+            assertTrue(dir.getFile("PROD/meta.xml").isFile());
+            try {
+                dir.getFile("PROD");   // the directory copy takes the whole subtree
+                fail("100,000 bytes with a 50,000 byte limit");
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains(org.esa.snap.engine_utilities.util.ExtractionLimits.MAX_BYTES_PROPERTY));
+            }
+            assertFalse("no partial file under the final name", new File(dir.getTempDir(), "PROD/data/img.bin").exists());
+        } finally {
+            dir.close();
+        }
+    }
+
+    @Test
+    public void testDotDotEntryNameIsRejected() throws Exception {
+        final VirtualZipPath dir = new VirtualZipPath(createZip(), true);
+        try {
+            dir.getFile("PROD/../../outside.txt");
+            fail();
+        } catch (IOException expected) {
+            // ok: either not found in the zip or rejected as escaping the temporary folder
+        } finally {
+            dir.close();
+        }
+    }
 }
