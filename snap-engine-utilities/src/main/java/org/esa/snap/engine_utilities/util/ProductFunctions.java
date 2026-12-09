@@ -34,7 +34,7 @@ public class ProductFunctions {
     private final static String[] validExtensions = {".dim", ".safe", ".n1", ".e1", ".e2", ".h5", ".zip"};
     private final static String[] xmlPrefix = {"product", "tsx1_sar", "tsx2_sar", "tdx1_sar", "tdx2_sar", "tdm1_sar",
             "xfdumanifest", "metadata"};
-    private final static String[] txtPrefix = {"LC8"};
+    private final static String[] txtPrefix = {"lc8"};   // compared with lower-cased names
     // valid but not products
     private static final String[] excludedExtensions = {};
 
@@ -53,7 +53,7 @@ public class ProductFunctions {
             "html", "iif", "tools"};
 
     public static boolean isValidProduct(final File file) {
-        final String name = file.getName().toLowerCase();
+        final String name = file.getName().toLowerCase(java.util.Locale.ROOT);
         for (String str : validExtensions) {
             if (name.endsWith(str)) {
                 return true;
@@ -85,7 +85,8 @@ public class ProductFunctions {
      * @param pathList    list of products found
      */
     public static void scanForValidProducts(final File inputFolder, final ArrayList<String> pathList) {
-        final ValidProductFileFilter dirFilter = new ValidProductFileFilter();
+        // folders included: the filter without them never let the recursion below run
+        final ValidProductFileFilter dirFilter = new ValidProductFileFilter(true);
         final File[] files = inputFolder.listFiles(dirFilter);
         if (files != null) {
             for (File file : files) {
@@ -116,7 +117,7 @@ public class ProductFunctions {
             if (file.isDirectory())
                 return includeFolders;
 
-            final String name = file.getName().toLowerCase();
+            final String name = file.getName().toLowerCase(java.util.Locale.ROOT);
             for (String ext : validExtensions) {
                 if (name.endsWith(ext)) {
                     return true;
@@ -202,44 +203,44 @@ public class ProductFunctions {
         return getProcessingStatistics(totalSeconds, null, null);
     }
 
+    /**
+     * @return e.g. "Processing completed in 10 seconds (5 MB/s, 3 MPixel/s)"; data rates in binary units
+     * (1 MB = 1024^2 bytes), pixel rates in decimal units
+     */
     public static String getProcessingStatistics(final Long totalSeconds, final Long totalBytes, final Long totalPixels) {
+        final long seconds = totalSeconds == null ? 0 : totalSeconds;
 
         String durationStr;
-        if (totalSeconds > 120) {
-            final float minutes = totalSeconds / 60f;
+        if (seconds > 120) {
+            final float minutes = seconds / 60f;
             durationStr = minutes + " minutes";
         } else {
-            durationStr = totalSeconds + " seconds";
+            durationStr = seconds + " seconds";
         }
 
-        String throughPutStr = "";
-        if (totalBytes != null && totalBytes > 0 && totalSeconds > 0) {
-            final long BperSec = totalBytes / totalSeconds;
-            if (BperSec > Constants.oneBillion) {
-                final long GiBperSec = Math.round(totalBytes / (1024.0 * 1024.0 * 1024.0)) / totalSeconds;
-                throughPutStr = " (" + GiBperSec + " GB/s)";
-            } else if (BperSec > Constants.oneMillion) {
-                final long MiBperSec = Math.round(totalBytes / (1024.0 * 1024.0)) / totalSeconds;
-                throughPutStr = " (" + MiBperSec + " MB/s";
+        final java.util.List<String> rates = new java.util.ArrayList<>(2);
+        if (totalBytes != null && totalBytes > 0 && seconds > 0) {
+            final double bytesPerSec = totalBytes / (double) seconds;
+            if (bytesPerSec >= 1024.0 * 1024.0 * 1024.0) {
+                rates.add(Math.round(bytesPerSec / (1024.0 * 1024.0 * 1024.0)) + " GB/s");
+            } else if (bytesPerSec >= 1024.0 * 1024.0) {
+                rates.add(Math.round(bytesPerSec / (1024.0 * 1024.0)) + " MB/s");
             } else {
-                throughPutStr = " (" + BperSec + " B/s";
+                rates.add(Math.round(bytesPerSec) + " B/s");
+            }
+        }
+        if (totalPixels != null && totalPixels > 0 && seconds > 0) {
+            final double pixelsPerSec = totalPixels / (double) seconds;
+            if (pixelsPerSec >= Constants.oneBillion) {
+                rates.add(Math.round(pixelsPerSec / Constants.oneBillion) + " GPixel/s");
+            } else if (pixelsPerSec >= Constants.oneMillion) {
+                rates.add(Math.round(pixelsPerSec / Constants.oneMillion) + " MPixel/s");
+            } else {
+                rates.add(Math.round(pixelsPerSec) + " Pixels/s");
             }
         }
 
-        String pixelsRateStr = "";
-        if (totalPixels != null && totalPixels > 0 && totalSeconds > 0) {
-            final long PperSec = totalPixels / totalSeconds;
-            if (PperSec > Constants.oneBillion) {
-                final long GiBperSec = Math.round((float) totalPixels / (1000 * 1000 * 1000)) / totalSeconds;
-                pixelsRateStr = " (" + GiBperSec + " GPixel/s)";
-            } else if (PperSec > Constants.oneMillion) {
-                final long MiBperSec = Math.round((float) totalPixels / (1000 * 1000)) / totalSeconds;
-                pixelsRateStr = " " + MiBperSec + " MPixel/s)";
-            } else {
-                pixelsRateStr = " " + PperSec + " Pixels/s)";
-            }
-        }
-
-        return "Processing completed in " + durationStr + throughPutStr + pixelsRateStr;
+        final String ratesStr = rates.isEmpty() ? "" : " (" + String.join(", ", rates) + ")";
+        return "Processing completed in " + durationStr + ratesStr;
     }
 }
