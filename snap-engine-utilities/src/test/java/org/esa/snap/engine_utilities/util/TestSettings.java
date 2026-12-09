@@ -101,6 +101,16 @@ public class TestSettings {
         }
         final String module = new String(Files.readAllBytes(moduleCopy), java.nio.charset.StandardCharsets.UTF_8);
         assertFalse("auxdata must be fetched over https", module.contains("http://step.esa.int"));
+        // remote folders get file names appended: ".../Doris/vor" + "2008.zip" asked for ".../Doris/vor2008.zip"
+        for (String line : module.split("\r?\n")) {
+            final int eq = line.indexOf('=');
+            if (!line.trim().startsWith("#") && eq > 0) {
+                final String value = line.substring(eq + 1).trim();
+                if (value.startsWith("https://") && !value.substring(value.lastIndexOf('/') + 1).contains(".")) {
+                    assertTrue("a remote folder must end with '/': " + line, value.endsWith("/"));
+                }
+            }
+        }
 
         final Path installedCopy = java.nio.file.Paths.get("../etc/snap.auxdata.properties");
         if (Files.exists(installedCopy)) {

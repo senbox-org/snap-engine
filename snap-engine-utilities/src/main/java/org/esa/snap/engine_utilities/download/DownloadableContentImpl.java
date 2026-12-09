@@ -78,10 +78,30 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
 
     public DownloadableContentImpl(final File localFile,
                                    final URL remoteURL, final String archiveExt) {
-        this.remoteURL = remoteURL;
+        this.remoteURL = asFolderURL(remoteURL);
 
         this.localFile = localFile;
         this.localZipFile = FileUtils.exchangeExtension(localFile, archiveExt);
+    }
+
+    /**
+     * The remote URL is a folder: file names are appended to it. A configured path without the trailing '/'
+     * (e.g. ".../orbits/Doris/vor") made ".../Doris/vor2008.zip", which does not exist. URLs with a query (signed
+     * URLs) or whose last segment looks like a file name (STAC asset URLs) are left alone.
+     */
+    static URL asFolderURL(final URL url) {
+        if (url == null || url.getQuery() != null || url.getPath().endsWith("/")) {
+            return url;
+        }
+        final String path = url.getPath();
+        if (path.substring(path.lastIndexOf('/') + 1).contains(".")) {
+            return url;
+        }
+        try {
+            return new URL(url.toString() + '/');
+        } catch (java.net.MalformedURLException e) {
+            return url;
+        }
     }
 
     public void dispose() {

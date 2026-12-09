@@ -261,6 +261,21 @@ public class DownloadableContentTest {
     }
 
     @Test
+    public void testRemoteFolderWithoutTrailingSlash() throws Exception {
+        // the shipped DORIS/PRARE paths had no trailing '/': ".../vor" + "2008.zip" asked for ".../vor2008.zip"
+        assertEquals("https://h/a/vor/", DownloadableContentImpl.asFolderURL(new URL("https://h/a/vor")).toString());
+        assertEquals("https://h/a/vor/", DownloadableContentImpl.asFolderURL(new URL("https://h/a/vor/")).toString());
+        assertEquals("https://h/x?sig=1", DownloadableContentImpl.asFolderURL(new URL("https://h/x?sig=1")).toString());
+        assertEquals("https://h/a/tile.tif", DownloadableContentImpl.asFolderURL(new URL("https://h/a/tile.tif")).toString());
+        assertNull(DownloadableContentImpl.asFolderURL(null));
+
+        final File dir = contentFolder("auxNoSlash");
+        tileStatus = 200;
+        assertNotNull(new Content(new File(dir, "tile.dat"), new URL(base + "/data")).getContentFile());
+        assertEquals(1, tileRequests.get());
+    }
+
+    @Test
     public void testRetryAfterTheDelayDownloads() throws Exception {
         final File dir = contentFolder("auxRetry");
         tileStatus = 500;
