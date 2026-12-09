@@ -401,3 +401,15 @@ Commits 136e304537..(this note); microwave-toolbox 57a21a86e.
 - `close()` racing a running directory copy can leave an empty temp folder.
 - VirtualDirTgz doesn't cache failed results: an over-limit archive is decompressed again on every call, under its lock.
 - Multi-member gzip files are read only up to the first member (pre-existing).
+
+### 2026-12-09: downstream runs after rounds 3 and 4
+- **Full microwave-toolbox suite, round-3 jar:**
+  - 3165 tests, 0 failures, 0 errors, 342 skipped, BUILD SUCCESS.
+  - TestPolarimetricDecompositionOp (Freeman/Yamaguchi) passes against the existing expected files.
+- **snap-engine snap-dem, snap-classification, snap-getasse30-dem, round-4 jar:** pass.
+- **snap-land-cover, `FileLandCoverTileCacheTest.concurrentReadsKeepTheCacheBounded`:** intermittent, 2 failures in 5 runs. It comes from master, not this branch:
+  - The test was added on master in SNAP-4395 (90c3a6be09, 2026-11-28).
+  - This branch only changes URL strings in snap-land-cover.
+  - The tile's sampling and line cache don't use `DownloadableContentImpl`; only the constructor calls `getContentFile()` once.
+  - Cause: `FileLandCoverTile.updateCache` evicts inside the line factory, before `CachingObjectArray` stores the new line. Under concurrent misses, more lines can remain cached than the asserted `max + threads`.
+  - Fix belongs to SNAP-4395: evict after the store, or loosen the bound. Not changed here.
