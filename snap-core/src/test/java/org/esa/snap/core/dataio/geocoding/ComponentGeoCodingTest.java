@@ -208,7 +208,7 @@ public class ComponentGeoCodingTest {
 
     @Test
     public void testInitialize_noChecks() {
-        final GeoRaster geoRaster = new GeoRaster(null, null, null, null, 5, 6, 7.5);
+        final GeoRaster geoRaster = TestData.get_MER_RR();
 
         final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forwardCoding, inverseCoding);
 
@@ -222,7 +222,7 @@ public class ComponentGeoCodingTest {
 
     @Test
     public void testInitialize_noChecks_noForward() {
-        final GeoRaster geoRaster = new GeoRaster(null, null, null, null, 5, 6, 7.5);
+        final GeoRaster geoRaster = TestData.get_MER_RR();
 
         final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, null, inverseCoding);
 
@@ -234,7 +234,7 @@ public class ComponentGeoCodingTest {
 
     @Test
     public void testInitialize_noChecks_noInverse() {
-        final GeoRaster geoRaster = new GeoRaster(null, null, null, null, 5, 6, 7.5);
+        final GeoRaster geoRaster =TestData.get_MER_RR();
 
         final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forwardCoding, null);
 
