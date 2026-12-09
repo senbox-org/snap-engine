@@ -368,3 +368,36 @@ Commits 886d71d9a4..dca50a9982. Every fix comes with a test; the archive tests w
   - The `VectorUtils` label format changed: space-padded instead of zero-padded.
   - `XMLSupport.SaveXML` writes in the platform charset (pre-existing).
   - A `TileGeoreferencing` caching failure logs SEVERE once per tile.
+
+### 2026-12-09: review round 4 (3 reviewers) and its fixes
+
+Commits 136e304537..(this note); microwave-toolbox 57a21a86e.
+
+**Fixed: majors, each introduced or exposed by round 3**
+- **Downloads:** after the retry delay, a failed instance never looked at the local folder again. The old `errorInLocalFile` skip meant it couldn't pick up a tile downloaded by another instance or installed by the user. Each attempt now checks the local folder first.
+  - Two-instance and offline tests were added.
+  - The remote version list goes to a temp file of its own, so no folder lock is held during network I/O.
+  - The retry delay also applies after an `Error`.
+- **Archive copy budget:** it applied for the instance's lifetime and counted re-copies again. VirtualDirEx re-copied the inner tar on every listing, so repeated `listAll` eventually returned `[]` and the instance became unusable.
+  - The budget now applies per `getFile` request.
+  - The inner tar copy stays in the temp folder until close.
+- **xz:** `.xz`/`.txz` were routed to VirtualDirTgz, but the xz library is not on SNAP's class path, so they always failed with "Damaged archive". They are no longer routed (as on master), and the error says "Unable to decompress".
+
+**Fixed: minors**
+- **TestUtils:** no NPE in the "TPG differs" message.
+- **TestProcessor:** the dead size check (`ProductSubsetBuilder` always returns the requested size here) is replaced by a comment.
+- **Comments corrected:**
+  - `AbstractMetadataIO.Save` never writes `Original_Product_Metadata`, so neither save path round-trips the original metadata (same as master).
+  - The Vincenty fallback headings are approximate (distance within ~0.12%).
+  - TestProcessorTest's scope is described accurately.
+- **Test robustness:** `withLimits` restores earlier property values. The damaged-header test checks the message, and the copy-limit test checks that no `.part` file is left.
+- **microwave `TestCalibrationOpenAll`:** uses the registered format names "ALOS-2 CEOS" and "JERS CEOS"; an unknown format now skips the test.
+
+**Recorded, not changed**
+- Extractions in `cache/<folder name>` from earlier releases (land cover can be GBs) are no longer used and stay on disk; the new folder is `cache/<folder name>-<hash>`. A one-off cleanup could be added to the installer or release notes.
+- The cache freshness check uses mtime. An archive replaced by an older-dated copy keeps the stale extraction; a future mtime re-extracts per instance.
+- `unrecoverableError` (FTP) is never reset (pre-existing).
+- VirtualZipPath still allows `list`, `getInputStream` and `exists` after close; only copies are refused, so no temp files result.
+- `close()` racing a running directory copy can leave an empty temp folder.
+- VirtualDirTgz doesn't cache failed results: an over-limit archive is decompressed again on every call, under its lock.
+- Multi-member gzip files are read only up to the first member (pre-existing).
