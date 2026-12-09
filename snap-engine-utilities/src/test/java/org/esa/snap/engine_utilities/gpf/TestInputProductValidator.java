@@ -98,4 +98,88 @@ public class TestInputProductValidator {
             assertTrue(e.getMessage(), e.getMessage().contains("is not a valid acquisition mode"));
         }
     }
+
+    private static Product createComplexProduct(final String... bandNames) {
+        final Product product = TestUtils.createProduct("SLC", 4, 4);
+        for (String name : bandNames) {
+            TestUtils.createBand(product, name, org.esa.snap.core.datamodel.ProductData.TYPE_FLOAT32,
+                                 name.startsWith("i_") ? org.esa.snap.engine_utilities.datamodel.Unit.REAL
+                                         : org.esa.snap.engine_utilities.datamodel.Unit.IMAGINARY, 4, 4, true);
+        }
+        return product;
+    }
+
+    @Test
+    public void testFullPolSLC() {
+        final Product quad = createComplexProduct("i_HH", "q_HH", "i_HV", "q_HV", "i_VH", "q_VH", "i_VV", "q_VV");
+        assertTrue(new InputProductValidator(quad).isFullPolSLC());
+        new InputProductValidator(quad).checkIfQuadPolSLC();
+
+        // a two-date dual-pol stack also has eight complex bands
+        final Product dualStack = createComplexProduct("i_HH_mst_01Jan20", "q_HH_mst_01Jan20", "i_HV_mst_01Jan20", "q_HV_mst_01Jan20",
+                                                       "i_HH_slv1_13Jan20", "q_HH_slv1_13Jan20", "i_HV_slv1_13Jan20", "q_HV_slv1_13Jan20");
+        assertFalse(new InputProductValidator(dualStack).isFullPolSLC());
+        try {
+            new InputProductValidator(dualStack).checkIfQuadPolSLC();
+            fail("dual-pol stack is not full pol");
+        } catch (OperatorException expected) {
+            // ok
+        }
+    }
+
+    private static Product createS1BurstProduct(final String burstCount) {
+        final Product product = TestUtils.createProduct("SLC", 4, 4);
+        AbstractMetadata.getAbstractedMetadata(product).setAttributeString(AbstractMetadata.MISSION, "SENTINEL-1A");
+        TestUtils.createBand(product, "i_IW1_VV", 4, 4);
+        final MetadataElement orig = AbstractMetadata.addOriginalProductMetadata(product.getMetadataRoot());
+        final MetadataElement annotation = new MetadataElement("annotation");
+        final MetadataElement file = new MetadataElement("s1a-iw1-slc-vv.xml");
+        final MetadataElement prod = new MetadataElement("product");
+        final MetadataElement timing = new MetadataElement("swathTiming");
+        final MetadataElement bursts = new MetadataElement("burstList");
+        if (burstCount != null) {
+            bursts.setAttributeString("count", burstCount);
+        }
+        timing.addElement(bursts);
+        prod.addElement(timing);
+        file.addElement(prod);
+        annotation.addElement(file);
+        orig.addElement(annotation);
+        return product;
+    }
+
+    @Test
+    public void testIsDebursted() {
+        assertFalse(new InputProductValidator(createS1BurstProduct("9")).isDebursted());
+        assertTrue(new InputProductValidator(createS1BurstProduct("0")).isDebursted());
+        // a missing count used to throw NumberFormatException / NPE
+        assertTrue(new InputProductValidator(createS1BurstProduct(null)).isDebursted());
+        try {
+            new InputProductValidator(createS1BurstProduct("9")).checkIfTOPSARBurstProduct(false);
+            fail("burst product must be debursted first");
+        } catch (OperatorException e) {
+            assertEquals("Source product should first be deburst.", e.getMessage());
+        }
+    }
+
+    @Test
+    public void testMissingAttributesDoNotThrowIllegalArgument() {
+        final Product product = new Product("p", "t", 2, 2);
+        product.getMetadataRoot().addElement(new MetadataElement(AbstractMetadata.ABSTRACT_METADATA_ROOT));
+        final InputProductValidator validator = new InputProductValidator(product);
+        assertFalse(validator.isSentinel1Product());
+        assertFalse(validator.isCalibrated());
+        try {
+            validator.checkAcquisitionMode(new String[]{"IW"});
+            fail();
+        } catch (OperatorException expected) {
+            // ok: was IllegalArgumentException
+        }
+        try {
+            validator.checkIfTanDEMXProduct();
+            fail();
+        } catch (OperatorException expected) {
+            // ok
+        }
+    }
 }

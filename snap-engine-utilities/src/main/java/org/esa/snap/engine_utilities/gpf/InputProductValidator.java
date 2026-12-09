@@ -18,11 +18,15 @@ package org.esa.snap.engine_utilities.gpf;
 import org.esa.snap.core.datamodel.*;
 import org.esa.snap.core.gpf.OperatorException;
 import org.esa.snap.core.util.StringUtils;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.engine_utilities.datamodel.AbstractMetadata;
 import org.esa.snap.engine_utilities.datamodel.Unit;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Validates input products using commonly used verifications
@@ -118,7 +122,7 @@ public class InputProductValidator {
     }
 
     public boolean isSentinel1Product() throws OperatorException {
-        final String mission = absRoot.getAttributeString(AbstractMetadata.MISSION);
+        final String mission = absRoot != null ? absRoot.getAttributeString(AbstractMetadata.MISSION, "") : "";
         return mission.startsWith("SENTINEL-1");
     }
 
@@ -147,7 +151,7 @@ public class InputProductValidator {
     }
 
     public void checkAcquisitionMode(final String[] validModes) throws OperatorException {
-        final String acquisitionMode = absRoot.getAttributeString(AbstractMetadata.ACQUISITION_MODE);
+        final String acquisitionMode = absRoot != null ? absRoot.getAttributeString(AbstractMetadata.ACQUISITION_MODE, "") : "";
         for (String validMode : validModes) {
             if (acquisitionMode.equals(validMode))
                 return;
@@ -192,27 +196,35 @@ public class InputProductValidator {
         if(!isSentinel1Product())
             return true;
 
-        boolean isDebursted = true;
         final MetadataElement origProdRoot = AbstractMetadata.getOriginalProductMetadata(product);
-        MetadataElement annotation = origProdRoot.getElement("annotation");
+        final MetadataElement annotation = origProdRoot.getElement("annotation");
         if (annotation == null) {
+            // no evidence either way: keep treating it as debursted, but say so
+            SystemUtils.LOG.warning("Sentinel-1 product " + product.getName()
+                                            + " has no annotation metadata; assuming it is not a burst product");
             return true;
         }
 
-        final MetadataElement[] elems = annotation.getElements();
-        for (MetadataElement elem : elems) {
-            final MetadataElement product = elem.getElement("product");
-            if(product != null) {
-                final MetadataElement swathTiming = product.getElement("swathTiming");
-                final MetadataElement burstList = swathTiming.getElement("burstList");
-                final int count = Integer.parseInt(burstList.getAttributeString("count"));
-                if (count != 0) {
-                    isDebursted = false;
-                    break;
+        for (MetadataElement elem : annotation.getElements()) {
+            final MetadataElement productElem = elem.getElement("product");
+            if (productElem == null) {
+                continue;
+            }
+            final MetadataElement swathTiming = productElem.getElement("swathTiming");
+            final MetadataElement burstList = swathTiming != null ? swathTiming.getElement("burstList") : null;
+            if (burstList == null) {
+                continue;
+            }
+            final String count = burstList.getAttributeString("count", "0").trim();
+            try {
+                if (Integer.parseInt(count) != 0) {
+                    return false;
                 }
+            } catch (NumberFormatException e) {
+                throw new OperatorException("Invalid burst count '" + count + "' in the annotation of " + elem.getName());
             }
         }
-        return isDebursted;
+        return true;
     }
 
     private static boolean contains(final String[] list, final String tag) {
@@ -223,25 +235,34 @@ public class InputProductValidator {
         return false;
     }
 
+    /**
+     * @return true for a single quad-pol SLC: real and imaginary bands for each of HH, HV, VH and VV (eight bands).
+     * Counting bands alone also accepted e.g. a two-date dual-pol stack.
+     */
     public boolean isFullPolSLC() {
 
         int validBandCnt = 0;
+        final Set<String> realPols = new HashSet<>();
+        final Set<String> imagPols = new HashSet<>();
         for (final Band band : product.getBands()) {
 
             final Unit.UnitType bandUnit = Unit.getUnitType(band);
             if (!(bandUnit == Unit.UnitType.REAL || bandUnit == Unit.UnitType.IMAGINARY))
                 continue;
             final String pol = OperatorUtils.getPolarizationFromBandName(band.getName());
-            if(pol == null)
+            if (pol == null)
                 continue;
 
-            if (pol.contains("hh") || pol.contains("hv") || pol.contains("vh") || pol.contains("vv")) {
+            if (QUAD_POLS.contains(pol)) {
                 ++validBandCnt;
+                (bandUnit == Unit.UnitType.REAL ? realPols : imagPols).add(pol);
             }
         }
 
-        return validBandCnt == 8;
+        return validBandCnt == 8 && realPols.equals(QUAD_POLS) && imagPols.equals(QUAD_POLS);
     }
+
+    private static final Set<String> QUAD_POLS = new HashSet<>(Arrays.asList("hh", "hv", "vh", "vv"));
 
     public void checkIfQuadPolSLC() throws OperatorException {
         if (!isFullPolSLC()) {
@@ -269,8 +290,11 @@ public class InputProductValidator {
     }
 
     public boolean isCalibrated() {
-        return (absRoot != null &&
-                absRoot.getAttribute(AbstractMetadata.abs_calibration_flag).getData().getElemBoolean());
+        if (absRoot == null) {
+            return false;
+        }
+        final MetadataAttribute flag = absRoot.getAttribute(AbstractMetadata.abs_calibration_flag);
+        return flag != null && flag.getData().getElemBoolean();
     }
 
     public void checkIfCalibrated(final boolean shouldBe) throws OperatorException {
@@ -283,7 +307,7 @@ public class InputProductValidator {
     }
 
     public void checkIfTanDEMXProduct() throws OperatorException {
-        final String mission = absRoot != null ? absRoot.getAttributeString(AbstractMetadata.MISSION) : "";
+        final String mission = absRoot != null ? absRoot.getAttributeString(AbstractMetadata.MISSION, "") : "";
         if (!mission.startsWith("TDM")) {
             throw new OperatorException("Input should be a TanDEM-X product.");
         }
