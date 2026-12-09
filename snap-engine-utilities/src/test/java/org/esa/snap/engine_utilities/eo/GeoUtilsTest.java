@@ -157,4 +157,25 @@ public class GeoUtilsTest {
         final GeoUtils.LatLonHeading wrapped = GeoUtils.vincenty_direct(new GeoPos(0, 179.99), 10000, 90);
         assertEquals(179.99 + 10000 / 111319.49 - 360, wrapped.lon, 1e-4);
     }
+
+    @Test
+    public void testComputeAccurateXYZConverges() {
+        // a satellite 700 km above the equator moving north; look to the east
+        final org.esa.snap.engine_utilities.datamodel.Orbits.OrbitVector sat =
+                new org.esa.snap.engine_utilities.datamodel.Orbits.OrbitVector(0);
+        sat.xPos = GeoUtils.WGS84.a + 700e3;
+        sat.zVel = 7500;
+        final double range = 850e3;
+        final double time = range / Constants.halfLightSpeed;
+        // first guess: a point on the equator roughly at that slant range
+        final double[] xyz = new double[3];
+        GeoUtils.geo2xyz(0.0, 4.0, 0.0, xyz, GeoUtils.EarthModel.WGS84);
+        GeoUtils.computeAccurateXYZ(sat, xyz, time);
+
+        final double dx = xyz[0] - sat.xPos, dy = xyz[1] - sat.yPos, dz = xyz[2] - sat.zPos;
+        assertEquals("slant range", range, Math.sqrt(dx * dx + dy * dy + dz * dz), 1e-3);
+        assertEquals("zero Doppler", 0, sat.zVel * dz, 1e-3);
+        final double a2 = GeoUtils.WGS84.a * GeoUtils.WGS84.a, b2 = GeoUtils.WGS84.b * GeoUtils.WGS84.b;
+        assertEquals("on the ellipsoid", 1.0, (xyz[0] * xyz[0] + xyz[1] * xyz[1]) / a2 + xyz[2] * xyz[2] / b2, 1e-9);
+    }
 }
