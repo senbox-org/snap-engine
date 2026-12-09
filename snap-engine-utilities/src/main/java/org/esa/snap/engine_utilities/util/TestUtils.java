@@ -131,7 +131,9 @@ public class TestUtils {
         if (product == null)
             throw new Exception("product is null");
         if (verifyGeoCoding && product.getSceneGeoCoding() == null) {
-            SystemUtils.LOG.warning("Geocoding is null for " + product.getFileLocation().getAbsolutePath());
+            // operator targets live in memory: no file location
+            SystemUtils.LOG.warning("Geocoding is null for " + (product.getFileLocation() != null
+                    ? product.getFileLocation().getAbsolutePath() : product.getName()));
             //throw new Exception("geocoding is null");
         }
         if (product.getMetadataRoot() == null)
@@ -184,7 +186,8 @@ public class TestUtils {
         final int h = Math.max(1, Math.min(MAX_SAMPLE_DIMENSION, rasterH / 2));
         final int x0 = (rasterW - w) / 2;
         final int y0 = (rasterH - h) / 2;
-        final double noData = b.getNoDataValue();
+        // readPixels gives geophysical values: compare with the geophysical no-data value, at float precision
+        final float noData = (float) b.getGeophysicalNoDataValue();
         final boolean noDataUsed = b.isNoDataValueUsed();
 
         final float[] floatValues = new float[w];
@@ -409,6 +412,9 @@ public class TestUtils {
         }
         if (expected == actual) {
             return true; // also covers equal infinities
+        }
+        if (Double.isInfinite(expected) || Double.isInfinite(actual)) {
+            return false; // the relative tolerance of an infinity is infinite: -Inf would match any number
         }
         final double diff = Math.abs(expected - actual);
         return diff <= absTolerance || diff <= RELATIVE_TOLERANCE * Math.max(Math.abs(expected), Math.abs(actual));

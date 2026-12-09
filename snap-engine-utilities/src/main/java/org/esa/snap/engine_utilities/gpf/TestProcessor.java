@@ -114,8 +114,10 @@ public class TestProcessor {
 
         final Product subsetProduct = subsetReader.readProductNodes(sourceProduct, subsetDef);
         subsetProduct.setFileLocation(sourceProduct.getFileLocation());
-        if (subsetProduct.getSceneRasterWidth() > subsetWidth || subsetProduct.getSceneRasterHeight() > subsetHeight) {
-            throw new IOException("product size mismatch");
+        if (subsetProduct.getSceneRasterWidth() != w || subsetProduct.getSceneRasterHeight() != h) {
+            subsetProduct.dispose();
+            throw new IOException("product size mismatch: subset is " + subsetProduct.getSceneRasterWidth() + " x "
+                    + subsetProduct.getSceneRasterHeight() + ", requested " + w + " x " + h);
         }
 
         return subsetProduct;
@@ -145,7 +147,7 @@ public class TestProcessor {
         tmpFile.deleteOnExit();
         final File tmpData = new File(tmpFile.getParentFile(), tmpFile.getName().replace(
                 DimapProductConstants.DIMAP_HEADER_FILE_EXTENSION, DimapProductConstants.DIMAP_DATA_DIRECTORY_EXTENSION));
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> ResourceUtils.deleteFile(tmpData)));
+        deleteOnExit(tmpData);
         try {
             final WriteOp writer = new WriteOp(subsetProduct, tmpFile, DimapProductConstants.DIMAP_FORMAT_NAME);
             writer.writeProduct(ProgressMonitor.NULL);
@@ -154,6 +156,32 @@ public class TestProcessor {
         }
 
         return ProductIO.readProduct(tmpFile);
+    }
+
+    /** the .data folders of written subsets, deleted by a single shutdown hook (not one hook per subset) */
+    private static final java.util.Set<File> TMP_DATA_FOLDERS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> TMP_DATA_FOLDERS.forEach(ResourceUtils::deleteFile)));
+    }
+
+    private static void deleteOnExit(final File folder) {
+        TMP_DATA_FOLDERS.add(folder);
+    }
+
+    /** reads the product; the reader is closed when reading fails, so it doesn't keep the file open (Windows) */
+    private static Product readProduct(final ProductReader reader, final File file) throws IOException {
+        try {
+            final Product product = reader.readProductNodes(file, null);
+            if (product == null) {
+                reader.close();
+                throw new IOException("Unable to read " + file);
+            }
+            return product;
+        } catch (IOException | RuntimeException e) {
+            reader.close();
+            throw e;
+        }
     }
 
     private static int within(final int val, final int max) {
@@ -204,7 +232,7 @@ public class TestProcessor {
                         reader = common != null ? common : ProductIO.getProductReaderForInput(file);
                     }
                     if (reader != null) {
-                        try(final Product sourceProduct = reader.readProductNodes(file, null)) {
+                        try(final Product sourceProduct = readProduct(reader, file)) {
                             if (productTypeExemptions != null && containsProductType(productTypeExemptions, sourceProduct.getProductType()))
                                 continue;
 
@@ -213,14 +241,18 @@ public class TestProcessor {
                             try(final Product subsetProduct = createSubsetProduct(sourceProduct)) {
 
                                 final Operator op = spi.createOperator();
-                                op.setSourceProduct(subsetProduct);
+                                try {
+                                    op.setSourceProduct(subsetProduct);
 
-                                SystemUtils.LOG.info(spi.getOperatorAlias() + " Processing [" + iterations + "] " + file.toString());
-                                final boolean sourceHasData = hasData(subsetProduct);
-                                if (!sourceHasData) {
-                                    SystemUtils.LOG.info("source subset holds no data; band data not verified for " + file);
+                                    SystemUtils.LOG.info(spi.getOperatorAlias() + " Processing [" + iterations + "] " + file.toString());
+                                    final boolean sourceHasData = hasData(subsetProduct);
+                                    if (!sourceHasData) {
+                                        SystemUtils.LOG.info("source subset holds no data; band data not verified for " + file);
+                                    }
+                                    executeOperator(op, sourceHasData);
+                                } finally {
+                                    op.dispose();   // the target product and its tiles
                                 }
-                                executeOperator(op, sourceHasData);
                             }
                         }
 
@@ -292,6 +324,11 @@ public class TestProcessor {
                                             final String[] productTypeExemptions,
                                             final String[] exceptionExemptions) throws Exception {
         if (canTestProcessingOnAllProducts) {
+            if (format != null && ProductIO.getProductReader(format) == null) {
+                // used to fall back to any reader: "only this format" then processed every product with another one
+                TestUtils.skipTest(spi, "no reader registered for format " + format);
+                return;
+            }
             for (File folder : folderPaths) {
                 if (!folder.exists()) {
                     TestUtils.skipTest(spi, folder + " not found");
@@ -306,6 +343,11 @@ public class TestProcessor {
 
     private final static ProductFunctions.ValidProductFileFilter fileFilter = new ProductFunctions.ValidProductFileFilter(false);
 
+    /**
+     * Reads every product in the folders that {@code readerPlugin} is INTENDED for, with a new reader per file.
+     *
+     * @param reader not used (a reader instance is created per file); kept for compatibility
+     */
     public void recurseReadFolder(final Object callingClass, final File[] folderPaths,
                                          final ProductReaderPlugIn readerPlugin,
                                          final ProductReader reader,
@@ -349,7 +391,7 @@ public class TestProcessor {
 
                         // a new reader per file: closing the product disposes its reader
                         final ProductReader fileReader = readerPlugin.createReaderInstance();
-                        try(final Product product = fileReader.readProductNodes(file, null)) {
+                        try(final Product product = readProduct(fileReader, file)) {
                             if (containsProductType(productTypeExemptions, product.getProductType()))
                                 continue;
                             TestUtils.verifyProduct(product, true, true, false);

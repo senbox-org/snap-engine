@@ -188,6 +188,42 @@ public class TestTestUtils {
         // relative tolerance for large magnitudes (float precision)
         assertTrue(TestUtils.valuesEqual(1.0e7, 1.0e7 + 1, 1e-4));
         assertFalse(TestUtils.valuesEqual(1.0e7, 1.0e7 + 100, 1e-4));
+        // infinities (e.g. 10*log10(0) in dB bands) equal only themselves
+        assertTrue(TestUtils.valuesEqual(Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, 0));
+        assertFalse(TestUtils.valuesEqual(Double.NEGATIVE_INFINITY, 5, 0));
+        assertFalse(TestUtils.valuesEqual(5, Double.POSITIVE_INFINITY, 1e-4));
+        assertFalse(TestUtils.valuesEqual(Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, 0));
+    }
+
+    @Test
+    public void testCompareArraysFailsOnInfinity() {
+        try {
+            TestUtils.compareArrays(new float[]{Float.NEGATIVE_INFINITY}, new float[]{12.5f}, 1e-4f);
+            fail("-Inf vs 12.5 used to pass");
+        } catch (IOException expected) {
+            // ok
+        }
+    }
+
+    @Test
+    public void testAllNoDataUsesTheGeophysicalNoDataValue() throws Exception {
+        final Band b = new Band("b", ProductData.TYPE_INT16, 4, 4);
+        b.setScalingFactor(0.5);
+        b.setNoDataValue(-2);                 // raw -2 = geophysical -1
+        b.setNoDataValueUsed(true);
+        final short[] raw = new short[16];
+        java.util.Arrays.fill(raw, (short) -2);
+        b.setData(ProductData.createInstance(raw));
+        assertTrue(TestUtils.isAllNoData(b));
+        raw[5] = 3;
+        assertFalse(TestUtils.isAllNoData(b));
+    }
+
+    @Test
+    public void testVerifyProductWithoutGeoCodingOrFile() throws Exception {
+        final Product p = new Product("mem", "type", 4, 4);
+        p.addBand("b", ProductData.TYPE_FLOAT32);
+        TestUtils.verifyProduct(p, false, true);   // used to throw a NullPointerException in the warning
     }
 
     @Test
