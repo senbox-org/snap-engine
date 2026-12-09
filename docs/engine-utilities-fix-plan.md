@@ -253,3 +253,25 @@ P1 2 d, P2 2-3 d, P3 4-5 d, P4 4 d, P5 2-3 d, P6 3 d, P7 3 d → **about 4 weeks
 - **`http://step.esa.int` left in two places outside scope:** `WatermaskConstants.java:13` and `GPT.java:77`.
 - **`NorthArrowComponent.java:78`** (microwave-toolbox) passes radians to `vincenty_direct`, which expects degrees. Pre-existing, outside scope.
 - **Merge note:** microwave-toolbox `engine-utilities-fixes` must be merged together with this branch (calibrators and ABS_PHASE, the Umbra test, PRARE).
+
+### 2026-12-09: downstream run (full microwave-toolbox suite against the final jars)
+
+- **Deviation in P1c:** the all-no-data check of `verifyProduct(..., verifyBandData=true)` only logs a warning by default. It fails with `-Dsnap.test.failOnAllNoData=true`. As a hard failure it made the suite depend on the environment:
+  - Terrain correction gives "no valid output, please verify the DEM" when DEM tiles cannot be downloaded offline.
+  - ChangeDetectionOp declares 0 as the no-data value of `log_ratio`, so a no-change result is all no-data.
+  The check itself now works (it was dead code before).
+- **Re-baselined:** microwave-toolbox `TestCreateStackOp.testCreateStackMaxExtent`, `pixels[100]` 94.68987 → 94.64038. `Resolution` measures pixel spacing with the now-ellipsoidal Vincenty (P3e).
+- **P6h correction:** `OperatorUtils.addGeoCoding` keeps whole-pixel tie-point spacing, at least 1. The exact fraction changed CreateStack outputs; only the 0 spacing on small scenes was a bug.
+- **Failures that remain, all pre-existing or exposed by the stricter harness; none caused by this branch's code changes:**
+  - **TestSentinel1ProductReader WV_SLC_ZIP / WV_OCN_ZIP:** the two products are missing from the local test data.
+  - **Polarimetric and classification stack tests:**
+    - Affected: TestPolarimetricDecompositionOp *Stack, TestPolarimetricMatricesOp.testQuadPolStack, TestOrientationAngleOp, TestPolarimetricSpeckleFilterOp *Stack and TestClassifcationOp.
+    - The tests expect dates 13Jun2012/07Jul2012/17Sep2012, but the local `QuadPolStack/RS2-Quad_Pol_Stack.dim` holds 2009/2010 dates. They fail on master's jar too.
+  - **TestPolarimetricDecompositionOp.testFreemanDecomposition / testYamaguchiDecomposition:**
+    - `compareProducts` now compares every band at nine windows, including the corners (P1d), and finds e.g. Freeman_dbl_r at (0,0) 60.98 vs 60.33 expected.
+    - The old check looked only at band 0 in one window at (40,40).
+    - Decomposition uses none of the changed edge code, so the expected files' border pixels need a look: regenerate them or accept them.
+  - **Test{RangeDoppler,EllipsoidCorrectionRD,GeolocationGrid}Op.testProcessAllALOS:**
+    - `ArrayIndexOutOfBoundsException` in `AlosPalsarProductDirectory.readTiePointGridRasterData:695` (microwave sar-io) while subsetting an ALOS product.
+    - The harness now uses the right reader for each file (P6i); it used to reuse the first file's reader and skip this product.
+    - Reader bug outside this module.

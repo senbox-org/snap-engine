@@ -228,11 +228,16 @@ public class TestTestUtils {
         zeroBand.setData(ProductData.createInstance(new float[100 * 100]));
         zeros.addBand(zeroBand);
         TestUtils.verifyProduct(zeros, true, true, true);
-        try {
-            TestUtils.verifyProduct(product, true, true, true);
-            fail("an all-zero band must fail verifyBandData");
-        } catch (Exception e) {
-            assertTrue(e.getMessage(), e.getMessage().contains("empty"));
+        assertTrue("the detection itself", TestUtils.isAllNoData(band));
+        if (TestUtils.FAIL_ON_ALL_NO_DATA) {
+            try {
+                TestUtils.verifyProduct(product, true, true, true);
+                fail("an all-no-data band must fail verifyBandData with -Dsnap.test.failOnAllNoData=true");
+            } catch (Exception e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("empty"));
+            }
+        } else {
+            TestUtils.verifyProduct(product, true, true, true);   // a warning only
         }
         // without verifyBandData it passes
         TestUtils.verifyProduct(product, true, true, false);

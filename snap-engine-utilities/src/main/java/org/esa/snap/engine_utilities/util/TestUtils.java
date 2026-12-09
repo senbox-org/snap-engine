@@ -66,6 +66,8 @@ public class TestUtils {
     private static final boolean FailOnLargeTestProducts = false;
     private static final int LARGE_DIMENSION = 100;
     private static final int MAX_SAMPLE_DIMENSION = 512;
+    /** -Dsnap.test.failOnAllNoData=true makes verifyProduct(..., verifyBandData=true) fail on an all-no-data band */
+    static final boolean FAIL_ON_ALL_NO_DATA = Boolean.getBoolean("snap.test.failOnAllNoData");
     private static final int SAMPLE_WINDOW = 50;
     /** Relative tolerance used next to the absolute one when comparing floating-point values. */
     private static final double RELATIVE_TOLERANCE = 1e-6;
@@ -156,7 +158,12 @@ public class TestUtils {
                     SystemUtils.LOG.warning("band " + b.getName() + " has no unit");
                 }
                 if (isAllNoData(b)) {
-                    throw new Exception("band " + b.getName() + " is all no data value");
+                    // an all-no-data band can be legitimate or environmental (no DEM tiles offline, an operator that
+                    // declares 0 as no-data for "no change"): a warning by default, a failure on request
+                    if (FAIL_ON_ALL_NO_DATA) {
+                        throw new Exception("band " + b.getName() + " is all no data value");
+                    }
+                    SystemUtils.LOG.warning("band " + b.getName() + " is all no data value");
                 }
             }
         }
