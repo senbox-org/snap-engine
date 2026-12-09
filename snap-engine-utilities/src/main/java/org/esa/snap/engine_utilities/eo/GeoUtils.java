@@ -130,8 +130,9 @@ public final class GeoUtils {
     }
 
     /**
-     * Convert cartesian XYZ coordinate into geodetic coordinate with specified geodetic system (Bowring's method,
-     * full double precision; poles and the antimeridian are handled).
+     * Convert cartesian XYZ coordinate into geodetic coordinate with specified geodetic system (single-step Bowring
+     * in double precision: about 1e-14 deg at the surface, a few mm at satellite altitude; poles and the antimeridian
+     * are handled).
      *
      * @param xyz       The xyz coordinate of the given pixel.
      * @param geoPos    The geodetic coordinate of the given pixel.

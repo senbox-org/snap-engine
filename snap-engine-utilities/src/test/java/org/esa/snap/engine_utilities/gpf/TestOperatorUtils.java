@@ -248,7 +248,7 @@ public class TestOperatorUtils {
         final Rectangle[] all = OperatorUtils.getAllTileRectangles(p, new Dimension(500, 500), 10);
         assertEquals(1, all.length);
         assertEquals(new Rectangle(10, 10, 80, 60), all[0]);   // the margin used to be ignored here
-        assertEquals(0, OperatorUtils.getAllTileRectangles(p, new Dimension(10, 10), 50).length);
+        assertEquals(1, OperatorUtils.getAllTileRectangles(p, new Dimension(10, 10), 50).length);   // whole image
         for (Rectangle r : OperatorUtils.getAllTileRectangles(p, new Dimension(30, 30), 5)) {
             assertNotNull(r);
         }

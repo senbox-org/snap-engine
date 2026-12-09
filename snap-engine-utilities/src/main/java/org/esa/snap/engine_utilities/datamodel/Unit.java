@@ -102,7 +102,8 @@ public final class Unit {
             return UnitType.IMAGINARY;
         } else if (unit.contains(CENTIMETERS)) {
             return UnitType.CENTIMETERS;
-        } else if (unit.contains(MICROMETERS) || unit.contains(NANOMETERS)) {
+        } else if (unit.contains(MICROMETERS) || unit.contains(NANOMETERS) || unit.contains("millimeters")
+                || unit.contains("kilometers")) {
             return UnitType.UNKNOWN; // no unit type for these; they are not meters
         } else if (unit.contains(METERS)) {
             return UnitType.METERS;

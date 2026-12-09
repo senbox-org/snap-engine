@@ -663,7 +663,8 @@ public final class OperatorUtils {
         final int rasterHeight = sourceProduct.getSceneRasterHeight() - margin - margin;
         final int rasterWidth = sourceProduct.getSceneRasterWidth() - margin - margin;
         if (rasterWidth <= 0 || rasterHeight <= 0) {
-            return new Rectangle[0];   // the margins cover the whole image
+            // the margins cover the whole image: one tile with all of it, as for any image smaller than a tile
+            return new Rectangle[]{new Rectangle(0, 0, sourceProduct.getSceneRasterWidth(), sourceProduct.getSceneRasterHeight())};
         }
         if (tileSize.getHeight() > rasterHeight || tileSize.getWidth() > rasterWidth) {
             return new Rectangle[]{new Rectangle(margin, margin, rasterWidth, rasterHeight)};

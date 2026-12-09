@@ -111,4 +111,11 @@ public class ReaderUtilsTest {
             // ok
         }
     }
+
+    @Test
+    public void testGetTimeKeepsPositiveOffsets() {
+        final ProductData.UTC t = time("2020-05-12T12:00:00.123+01:00", "yyyy-MM-dd HH:mm:ss");
+        final ProductData.UTC expected = AbstractMetadata.parseUTC("2020-05-12T11:00:00.123Z");
+        assertEquals("the '+' used to become a space: 1 h wrong", expected.getMJD(), t.getMJD(), 1e-11);
+    }
 }

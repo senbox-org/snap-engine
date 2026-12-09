@@ -40,7 +40,8 @@ public final class ReaderUtils {
     private static final String[] MONTHS = new String[]{"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
 
     public static Band createVirtualPhaseBand(final Product product, final Band bandI, final Band bandQ, final String countStr) {
-        final String expression = "atan2(" + bandQ.getName() + ',' + bandI.getName() + ')';
+        final String expression = "atan2(" + BandArithmetic.createExternalName(bandQ.getName()) + ','
+                + BandArithmetic.createExternalName(bandI.getName()) + ')';
 
         final VirtualBand virtBand = new VirtualBand("Phase" + countStr,
                 ProductData.TYPE_FLOAT32,
@@ -365,7 +366,7 @@ public final class ReaderUtils {
         if (elem == null)
             return AbstractMetadata.noMetadataUTC();
         final String timeStr = createValidUTCString(elem.getAttributeString(tag, " ").toUpperCase(),
-                new char[]{':', '.', '-'}, ' ').trim();
+                new char[]{':', '.', '-', '+'}, ' ').trim();   // '+': keep positive UTC offsets
         return AbstractMetadata.parseUTC(timeStr, timeFormat);
     }
 

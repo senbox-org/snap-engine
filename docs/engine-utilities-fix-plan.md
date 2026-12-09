@@ -221,3 +221,35 @@ P1 2 d, P2 2-3 d, P3 4-5 d, P4 4 d, P5 2-3 d, P6 3 d, P7 3 d → **about 4 weeks
 - `CrsGeoCoding` refuses images that extend past the projection domain, so the interpolator's NaN-island case is not reachable through it. No test was added.
 - optical-toolbox has its own copies of `VirtualDirEx`, `VirtualDirTgz`, `BaseProductReaderPlugIn` and `ProductContentEnforcer` (eu.esa.opt.*) with the same Tar Slip, inner-tar cleaner and locale bugs. They are not changed here.
 - `QuicklookGenerator.java:266` (snap-core) still calls `FastMath.sin`.
+
+### 2026-12-09: review round 2 (3 reviewers) and its fixes
+
+**Fixed**
+- **MAJOR, `AbstractMetadataIO.Load` into the metadata root:** this nested `Original_Product_Metadata` twice after P5e. It broke five microwave-toolbox thermal-noise test classes that load `metadata.xml` into the root. Loading into the root behaves as before now; with the abstracted metadata as target, the original metadata still gets its own root.
+- **MAJOR, downloads:** a recorded version blocked a new download forever once the archive was gone (discarded, renamed to *.corrupt, or deleted). The version now counts only while the archive exists.
+- **MAJOR, `VirtualDirTgz`:** `getFile` after `close()` extracted again into a temporary folder that nothing deleted. A closed instance now throws.
+- **Minor:**
+  - `.part` temporary names are short, so entries with names close to 255 characters still extract.
+  - `ZipUtils` reports an entry name that is invalid on this file system as an IOException.
+  - `ResourceUtils.deleteFile` continues past a locked file.
+  - The subset `.data` folder is removed on exit.
+  - `scanForValidProducts` skips DIMAP `.data` folders and links.
+  - `ReaderUtils.getTime` keeps positive UTC offsets (the `+` became a space: 1 h wrong).
+  - `getAllTileRectangles` returns the whole image when the margins cover it, as before.
+  - `millimeters` and `kilometers` are no longer METERS.
+  - The phase band expression is escaped.
+  - Archive extensions are lower-cased with `Locale.ROOT`.
+  - The `parseUTC` and `xyz2geo` javadocs were corrected.
+
+**Recorded, not changed**
+- **P3l deviation:** `isFullPolSLC` still requires a single quad-pol product (8 complex bands, all four polarisations). A coregistered quad-pol stack fails `checkIfQuadPolSLC`, as before, because the polarimetric operators expect a single product. "RS2 TOPS" handling was not added: SNAP has no RS2 TOPS products.
+- **Vincenty, nearly antipodal points:** these can fail to converge and return the last iterate. No caller uses such distances.
+- **`parseUTC(text, format)`** tries ISO before the given format; a `yyyy-dd-MM` format would be misread, but none exists in the repos.
+- **Extraction limits:** copies by `AbstractVirtualPath`, `getFileFromZip` and ceres `VirtualDir.Zip` have no byte limit. Their sources are local products or https auxdata.
+- **Unchanged extract paths outside this module, same pattern:**
+  - snap-core `eu.esa.snap.core.lib.FileHelper.unzip` (used for the bundled GDAL zip)
+  - ceres `VirtualDir.java:306`
+  - snap-watermask `ShapeFileRasterizer.java:249`
+- **`http://step.esa.int` left in two places outside scope:** `WatermaskConstants.java:13` and `GPT.java:77`.
+- **`NorthArrowComponent.java:78`** (microwave-toolbox) passes radians to `vincenty_direct`, which expects degrees. Pre-existing, outside scope.
+- **Merge note:** microwave-toolbox `engine-utilities-fixes` must be merged together with this branch (calibrators and ABS_PHASE, the Umbra test, PRARE).

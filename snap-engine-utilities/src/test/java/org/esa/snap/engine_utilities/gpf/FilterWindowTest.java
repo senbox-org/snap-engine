@@ -51,6 +51,7 @@ public class FilterWindowTest {
         assertEquals(Unit.UnitType.CENTIMETERS, Unit.getUnitType(Unit.CENTIMETERS)); // was METERS
         assertEquals(Unit.UnitType.METERS, Unit.getUnitType(Unit.METERS));
         assertEquals(Unit.UnitType.UNKNOWN, Unit.getUnitType(Unit.MICROMETERS));  // was METERS
+        assertEquals(Unit.UnitType.UNKNOWN, Unit.getUnitType("millimeters"));
         assertEquals(Unit.UnitType.NANOSECONDS, Unit.getUnitType(Unit.NANOSECONDS));
         assertEquals(Unit.UnitType.NANOSECONDS, Unit.getUnitType("nanoseconds"));  // was UNKNOWN
         assertEquals(Unit.UnitType.UNKNOWN, Unit.getUnitType("dimensionless"));   // was NANOSECONDS
