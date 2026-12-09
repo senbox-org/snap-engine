@@ -779,9 +779,10 @@ public final class OperatorUtils {
 
         final int gridWidth = 11;
         final int gridHeight = 11;
-        // spacing of at least one pixel (it was 0 for scenes narrower than 11 pixels: an invalid grid)
-        final double subSamplingX = Math.max(1.0, (sceneWidth - 1) / (double) (gridWidth - 1));
-        final double subSamplingY = Math.max(1.0, (sceneHeight - 1) / (double) (gridHeight - 1));
+        // whole-pixel spacing as before (keeps existing outputs), but at least one pixel: it was 0 for scenes
+        // narrower than 11 pixels, an invalid grid
+        final int subSamplingX = Math.max(1, (sceneWidth - 1) / (gridWidth - 1));
+        final int subSamplingY = Math.max(1, (sceneHeight - 1) / (gridHeight - 1));
         final float[] latTiePoints = new float[gridWidth*gridHeight];
         final float[] lonTiePoints = new float[gridWidth*gridHeight];
 
