@@ -444,3 +444,13 @@ All round-4 fixes are verified correct and reachable. Minors, not changed:
 - snap-engine-utilities: 249 tests, 0 failures, 3 skipped.
 - Full microwave-toolbox suite (`engine-utilities-fixes`, 57a21a86e) against the merged jars: 3165 tests, 0 failures, 0 errors, 342 skipped, BUILD SUCCESS.
 - The run before this one showed 118 `NoClassDefFound` errors. They came from snap-core and ceres being reinstalled during the run (the merge), not from test results.
+
+### 2026-12-09: follow-ups done (previously out of scope)
+- **DORIS VOR and PRARE orbit downloads (snap-engine 32d2a9477d):**
+  - Their remote folders had no trailing '/'. DownloadableContentImpl appends the archive name, so it requested `.../Doris/vor2008.zip` and `.../ERS11996.zip` (404) instead of `.../Doris/vor/2008.zip` and `.../ERS1/1996.zip` (200), checked with curl. These orbits never downloaded.
+  - Both properties copies are fixed.
+  - `DownloadableContentImpl.asFolderURL` adds a missing '/', so old user configurations also work. URLs with a query or a file-like last segment are left alone.
+  - `TestSettings` requires every shipped remote folder to end with '/'.
+  - The missing `remote_contentVersion.txt` on step.esa.int is server-side: archives are not version-checked, and a local archive is used when present.
+- **microwave `NorthArrowComponent` (microwave c1fadcc52):** the image-space angle in radians was passed as a heading in degrees, so the arrow was up to 3.14° off north (0.52° on an image rotated by 30°). The heading is now 0°. NorthArrowComponentTest fails on the old code.
+- Tested: sar-io-ephemeris, sar-op-calibration and sar-op-sentinel1, with their dependencies, against the new jar: all pass.
