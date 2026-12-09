@@ -275,3 +275,4 @@ P1 2 d, P2 2-3 d, P3 4-5 d, P4 4 d, P5 2-3 d, P6 3 d, P7 3 d → **about 4 weeks
     - `ArrayIndexOutOfBoundsException` in `AlosPalsarProductDirectory.readTiePointGridRasterData:695` (microwave sar-io) while subsetting an ALOS product.
     - The harness now uses the right reader for each file (P6i); it used to reuse the first file's reader and skip this product.
     - Reader bug outside this module.
+    - 2026-12-09: Luis is fixing it in a separate worktree. Not part of this branch.
