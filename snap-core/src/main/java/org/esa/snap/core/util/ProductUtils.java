@@ -84,6 +84,8 @@ public class ProductUtils {
     public static String[] METADATA_POSSIBLE_START_ORBIT_KEYS = {"start_orbit_number", "end_orbit"};
     public static String[] METADATA_POSSIBLE_END_ORBIT_KEYS = {"end_orbit_number", "end_orbit"};
 
+    public static final String DERIVED_PRODUCT_TYPE_PREFIX = "Derived from (";
+
     public static String METADATA_RESOLUTION_KEY = "spatial_resolution";
     public static String[] METADATA_POSSIBLE_RESOLUTION_KEYS = {METADATA_RESOLUTION_KEY, "resolution"};
     private static final int[] RGB_BAND_OFFSETS = new int[]{
@@ -1115,8 +1117,6 @@ public class ProductUtils {
     public static void markAsDerivedFromMetaDataField(Product product, String attribute) {
         // Created by Daniel Knowles
 
-        String tag = "Derived from (";
-
         if (attribute != null && attribute.length() > 0 && product != null && product.getMetadataRoot() != null && product.getMetadataRoot().getElement(GLOBAL_ATTRIBUTES_KEY) != null) {
             MetadataElement metadataElement = product.getMetadataRoot().getElement(GLOBAL_ATTRIBUTES_KEY);
 
@@ -1127,8 +1127,8 @@ public class ProductUtils {
             if (metadataAttribute != null) {
                 value = metadataAttribute.getData().toString();
 
-                if (value != null && value.length() > 0 && !value.startsWith(tag)) {
-                    value = tag + value + ")";
+                if (value != null && value.length() > 0 && !value.startsWith(DERIVED_PRODUCT_TYPE_PREFIX)) {
+                    value = DERIVED_PRODUCT_TYPE_PREFIX + value + ")";
                     setMetaDataField(product, attribute, value);
                 }
             }
@@ -1144,7 +1144,7 @@ public class ProductUtils {
         markAsDerivedFromMetaDataField(product, TITLE);
         markAsDerivedFromMetaDataField(product, "processing_level");
 
-        String tag = "Derived from (";
+        String tag = DERIVED_PRODUCT_TYPE_PREFIX;
 
         if (product != null) {
             String productType = product.getProductType();
@@ -2511,6 +2511,18 @@ public class ProductUtils {
         } else {
             return Paths.get(input.toString());
         }
+    }
+
+    /**
+     * Recovers the original product type from a 'derived' product type,
+     * such as set in a subset product.
+     *
+     * @param derivedProductType - starting with 'Derived from('
+     *
+     * @return original product type
+     */
+    public static String getOriginalFromDerivedProductType(String derivedProductType) {
+        return derivedProductType.replace(ProductUtils.DERIVED_PRODUCT_TYPE_PREFIX, "").replace(")", "");
     }
 
     private static VectorDataNode transferVectorDataNode(Product targetProduct, VectorDataNode sourceVectorDataNode, AffineTransform referenceImageToModelTransform) {
