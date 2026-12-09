@@ -35,7 +35,7 @@ public class ACGEO2016CropSMAPVEXModelDescriptor extends AbstractLandCoverModelD
     private static final File file = new File(INSTALL_DIR, "ACGEO_2016_CI_SMAPVEX_30m_v3.zip");
 
     public ACGEO2016CropSMAPVEXModelDescriptor() {
-        remotePath = "http://step.esa.int/auxdata/landcover/AAFC/AESB_EOS_Crop_2016/";
+        remotePath = "https://step.esa.int/auxdata/landcover/AAFC/AESB_EOS_Crop_2016/";
         name = NAME;
         installDir = INSTALL_DIR;
         NO_DATA_VALUE = -9999d;

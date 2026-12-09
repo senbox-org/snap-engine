@@ -229,7 +229,7 @@ public class MODISVCFV5TRE2010ModelDescriptor extends AbstractLandCoverModelDesc
     };
 
     public MODISVCFV5TRE2010ModelDescriptor() {
-        remotePath = "http://step.esa.int/auxdata/landcover/Global_VCF_ZIP/Collection_5/2010/";
+        remotePath = "https://step.esa.int/auxdata/landcover/Global_VCF_ZIP/Collection_5/2010/";
         name = NAME;
         NO_DATA_VALUE = 253d;
         unit = "tree_cover_percent";

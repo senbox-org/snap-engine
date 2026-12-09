@@ -31,7 +31,7 @@ public final class CDEMFile extends ElevationFile {
 
     private final CDEMElevationModel demModel;
 
-    private static final String remoteHTTP1 = "http://step.esa.int/auxdata/dem/cdem/";
+    private static final String remoteHTTP1 = "https://step.esa.int/auxdata/dem/cdem/";
     private static final String remoteHTTP = Settings.instance().get("DEM.CDEM_HTTP", remoteHTTP1);
 
     public CDEMFile(final CDEMElevationModel model, final File localFile, final ProductReader reader) {

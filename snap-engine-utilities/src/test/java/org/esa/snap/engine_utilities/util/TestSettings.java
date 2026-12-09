@@ -92,4 +92,21 @@ public class TestSettings {
         String value = settings.get("string not found");
         assertTrue(value.isEmpty());
     }
+
+    @Test
+    public void testAuxdataIsDownloadedOverHttps() throws IOException {
+        final Path moduleCopy = java.nio.file.Paths.get("src/main/resources/etc/snap.auxdata.properties");
+        if (!Files.exists(moduleCopy)) {
+            return; // not run from the module folder
+        }
+        final String module = new String(Files.readAllBytes(moduleCopy), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse("auxdata must be fetched over https", module.contains("http://step.esa.int"));
+
+        final Path installedCopy = java.nio.file.Paths.get("../etc/snap.auxdata.properties");
+        if (Files.exists(installedCopy)) {
+            final String installed = new String(Files.readAllBytes(installedCopy), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals("the module copy of snap.auxdata.properties must match etc/",
+                         installed.replace("\r\n", "\n"), module.replace("\r\n", "\n"));
+        }
+    }
 }

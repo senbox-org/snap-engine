@@ -23,6 +23,10 @@ import java.util.Set;
 
 /**
  * Save the repository credentials in a file from the local disk.
+ * <p>
+ * The passwords are only <b>obfuscated</b> ({@link org.esa.snap.engine_utilities.util.CryptoUtils}, keyed by the
+ * repository name that is stored in the same file): anyone who can read the file can recover them. The file must be
+ * protected by its file-system permissions.
  */
 public final class RepositoriesCredentialsPersistence {
 
