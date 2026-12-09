@@ -22,8 +22,12 @@ import org.esa.snap.core.util.io.TreeCopier;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Properties;
@@ -33,29 +37,77 @@ import java.util.Properties;
  */
 public final class ResourceUtils {
 
+    /**
+     * Deletes a file or a folder tree. Symbolic links (and Windows junctions) are deleted, not followed: the old
+     * implementation used File.isDirectory, which follows links, and so deleted the contents of the link target.
+     */
     public static void deleteFile(final File file) {
-        if (file.isDirectory()) {
-            for (String aChild : file.list()) {
-                deleteFile(new File(file, aChild));
-            }
+        final Path root = file.toPath();
+        if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+            return;
         }
-        if (!file.delete())
-            System.out.println("Could not delete " + file.getName());
+        try {
+            Files.walkFileTree(root, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult visitFile(Path f, BasicFileAttributes attrs) throws IOException {
+                    Files.delete(f);   // also a link (the walk does not follow links)
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path f, IOException exc) {
+                    SystemUtils.LOG.warning("Could not delete " + f + ": " + exc.getMessage());
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                    if (attrs.isOther() || (attrs.isSymbolicLink())) {
+                        Files.delete(dir);
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+                    Files.delete(dir);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            SystemUtils.LOG.warning("Could not delete " + file + ": " + e.getMessage());
+        }
     }
 
+    /**
+     * Loads properties from a file path (absolute, or relative to the working directory) or, when there is no such
+     * file, from a resource of this module. (An absolute path used to be resolved inside the module jar, so external
+     * files - e.g. the Supervised Wishart training set - could not be loaded in an installed SNAP.)
+     */
     public static Properties loadProperties(final String filename) throws IOException {
+        final Path file;
+        try {
+            file = java.nio.file.Paths.get(filename);
+        } catch (java.nio.file.InvalidPathException e) {
+            throw new IOException("Invalid path " + filename, e);
+        }
+        if (Files.isRegularFile(file)) {
+            try (final InputStream in = Files.newInputStream(file)) {
+                return loadProperties(in);
+            }
+        }
         try (final InputStream dbPropInputStream = getResourceAsStream(filename, ResourceUtils.class)) {
             return loadProperties(dbPropInputStream);
         }
     }
 
+    /**
+     * @throws IOException if the stream cannot be read (it used to be printed and an empty set returned)
+     */
     public static Properties loadProperties(final InputStream dbPropInputStream) throws IOException {
         final Properties dbProperties = new Properties();
-        try {
-            dbProperties.load(dbPropInputStream);
-        } catch (IOException ex) {
-            ex.printStackTrace();
-        }
+        dbProperties.load(dbPropInputStream);
         return dbProperties;
     }
 
@@ -100,24 +152,16 @@ public final class ResourceUtils {
         }
     }
 
+    /**
+     * Sorts directories before files, otherwise alphabetically ignoring case. Each file is checked once (the
+     * comparator used to query the file system on every comparison).
+     */
     public static void sortFileList(final File[] filelist) {
-        Comparator<File> byDirThenAlpha = new DirAlphaComparator();
-
-        Arrays.sort(filelist, byDirThenAlpha);
-    }
-
-    private static class DirAlphaComparator implements Comparator<File> {
-
-        // Comparator interface requires defining compare method.
-        public int compare(File filea, File fileb) {
-            //... Sort directories before files, otherwise alphabetical ignoring case.
-            if (filea.isDirectory() && !fileb.isDirectory()) {
-                return -1;
-            } else if (!filea.isDirectory() && fileb.isDirectory()) {
-                return 1;
-            } else {
-                return filea.getName().compareToIgnoreCase(fileb.getName());
-            }
+        final java.util.Map<File, Boolean> isDir = new java.util.HashMap<>(filelist.length * 2);
+        for (File f : filelist) {
+            isDir.put(f, f.isDirectory());
         }
+        Arrays.sort(filelist, Comparator.<File, Boolean>comparing(f -> !isDir.get(f))
+                .thenComparing(File::getName, String.CASE_INSENSITIVE_ORDER));
     }
 }
