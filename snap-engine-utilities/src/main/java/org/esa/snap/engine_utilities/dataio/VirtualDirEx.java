@@ -136,7 +136,7 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
             return false;
         }
         String extension = fileName.substring(pointIndex);
-        return !StringUtils.isNullOrEmpty(extension) && COMPRESSED_EXTENSIONS.contains(extension.toLowerCase());
+        return !StringUtils.isNullOrEmpty(extension) && COMPRESSED_EXTENSIONS.contains(extension.toLowerCase(java.util.Locale.ROOT));
     }
 
     /**
@@ -146,7 +146,7 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
      * @return {@code true} if the file is a tar file, <code>false</code> otherwise
      */
     public static boolean isTar(String filename) {
-        final String lcName = filename.toLowerCase();
+        final String lcName = filename.toLowerCase(java.util.Locale.ROOT);
         return lcName.endsWith(".tar");
     }
 
@@ -167,7 +167,7 @@ public abstract class VirtualDirEx extends VirtualDir implements Closeable {
      * @return {@code true} if the file is a GZ file, <code>false</code> otherwise
      */
     public static boolean isGz(String filename) {
-        final String lcName = filename.toLowerCase();
+        final String lcName = filename.toLowerCase(java.util.Locale.ROOT);
         return lcName.endsWith(".gz") && !lcName.endsWith(".tar.gz");
     }
 

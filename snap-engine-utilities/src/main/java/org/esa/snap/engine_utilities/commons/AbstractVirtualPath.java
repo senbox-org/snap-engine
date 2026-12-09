@@ -131,7 +131,7 @@ public abstract class AbstractVirtualPath extends VirtualDir {
                 }
                 Files.createDirectories(parentFolder);
                 // copy next to the target and move it into place: readers never see a partial file
-                final Path tmp = Files.createTempFile(parentFolder, localFilePath.getFileName().toString(), ".part");
+                final Path tmp = Files.createTempFile(parentFolder, "cpy", ".part");
                 try {
                     try (InputStream in = Files.newInputStream(entryPath)) {
                         Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);

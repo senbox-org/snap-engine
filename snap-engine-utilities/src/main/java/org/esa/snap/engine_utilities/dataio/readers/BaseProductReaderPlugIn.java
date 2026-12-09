@@ -111,7 +111,7 @@ public abstract class BaseProductReaderPlugIn implements ProductReaderPlugIn {
     /** copies to a temporary file next to the target and moves it into place: no partial file, also across JVMs */
     private static void copyAtomically(final URL source, final Path target) throws IOException {
         Files.createDirectories(target.getParent());
-        final Path tmp = Files.createTempFile(target.getParent(), target.getFileName().toString(), ".part");
+        final Path tmp = Files.createTempFile(target.getParent(), "cpy", ".part");
         try {
             try (InputStream in = source.openStream()) {
                 Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);

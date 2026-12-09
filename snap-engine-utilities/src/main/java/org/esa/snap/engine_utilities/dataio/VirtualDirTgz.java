@@ -233,6 +233,9 @@ public class VirtualDirTgz extends VirtualDirEx {
     @Override
     public Path makeLocalTempFolder() throws IOException {
         synchronized (state) {
+            if (state.closed) {
+                throw new IOException("Virtual directory " + archiveFile + " has been closed");
+            }
             if (state.extractDir == null) {
                 state.extractDir = VirtualDir.createUniqueTempDir();
                 state.ownsExtractDir = true;
@@ -249,6 +252,10 @@ public class VirtualDirTgz extends VirtualDirEx {
      */
     public void ensureUnpacked(File unpackFolder) throws IOException {
         synchronized (state) {
+            if (state.closed) {
+                // extracting again would create a temporary folder that nothing deletes any more
+                throw new IOException("Virtual directory " + archiveFile + " has been closed");
+            }
             if (state.unpacked) {
                 return;
             }
@@ -530,10 +537,12 @@ public class VirtualDirTgz extends VirtualDirEx {
         private File extractDir;
         private boolean ownsExtractDir;
         private boolean unpacked;
+        private boolean closed;
         private Map<String, File> locationMap = new HashMap<>();
 
         @Override
         public synchronized void run() {
+            closed = true;
             if (extractDir != null && ownsExtractDir) {
                 FileUtils.deleteTree(extractDir);
             }

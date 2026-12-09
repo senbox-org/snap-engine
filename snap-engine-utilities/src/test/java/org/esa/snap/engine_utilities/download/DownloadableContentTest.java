@@ -177,4 +177,19 @@ public class DownloadableContentTest {
             assertTrue(e.getMessage(), e.getMessage().contains("503"));
         }
     }
+
+    @Test
+    public void testRecordedVersionWithoutArchiveIsDownloadedAgain() throws Exception {
+        final File dir = tmp.newFolder("auxdata2");
+        final File local = new File(dir, "tile.dat");
+        tileStatus = 200;
+        assertNotNull(new Content(local, new URL(base + "/data/")).getContentFile());
+        // the archive goes away (discarded as unreadable, renamed, deleted) while contentVersion.txt still says 2
+        assertTrue(new File(dir, "tile.zip").delete() || !new File(dir, "tile.zip").exists());
+        assertTrue(local.delete() || !local.exists());
+        new File(new File(SystemUtils.getCacheDir(), dir.getName()), "tile.dat").delete();
+        final int before = tileRequests.get();
+        assertNotNull("the file must be fetched again", new Content(local, new URL(base + "/data/")).getContentFile());
+        assertEquals(before + 1, tileRequests.get());
+    }
 }

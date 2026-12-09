@@ -393,4 +393,39 @@ public class VirtualDirTgzTest {
 
         return tarFile;
     }
+
+    @Test
+    public void testGetFileAfterCloseDoesNotExtractAgain() throws Exception {
+        final Path root = tmp.newFolder("closed").toPath();
+        final Path tar = createTar(root.resolve("p.tar"), false, "a.txt", "A");
+        final VirtualDirTgz dir = new VirtualDirTgz(tar);
+        dir.getFile("a.txt");
+        dir.close();
+        try {
+            dir.getFile("a.txt");
+            fail("a closed instance used to extract again into a temporary folder that was never deleted");
+        } catch (IOException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("closed"));
+        }
+        assertNull(dir.getTempDir());
+    }
+
+    @Test
+    public void testLongEntryNameExtracts() throws Exception {
+        final StringBuilder name = new StringBuilder();
+        while (name.length() < 240) {
+            name.append("abcdefghij");
+        }
+        name.append(".txt");
+        final Path root = tmp.newFolder("long").toPath();
+        final Path zip = root.resolve("p.zip");
+        try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(Files.newOutputStream(zip))) {
+            out.putNextEntry(new java.util.zip.ZipEntry(name.toString()));
+            out.write(1);
+            out.closeEntry();
+        }
+        final Path dest = root.resolve("d");
+        org.esa.snap.engine_utilities.util.ZipUtils.unzip(zip, dest, true);   // <name><random>.part was too long
+        assertTrue(Files.exists(dest.resolve(name.toString())));
+    }
 }

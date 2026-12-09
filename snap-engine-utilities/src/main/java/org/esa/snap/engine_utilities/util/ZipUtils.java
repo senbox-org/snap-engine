@@ -170,7 +170,12 @@ public class ZipUtils {
                 final ZipEntry entry = entries.nextElement();
                 limits.addEntry(entry.getName());
                 // validate every entry, also the ones that are skipped or flattened
-                final Path entryPath = PathUtils.resolveWithin(destination, entry.getName());
+                final Path entryPath;
+                try {
+                    entryPath = PathUtils.resolveWithin(destination, entry.getName());
+                } catch (java.nio.file.InvalidPathException e) {
+                    throw new IOException("Zip entry name not valid on this file system: " + entry.getName(), e);
+                }
                 if (entry.isDirectory()) {
                     if (keepFolderStructure) {
                         Files.createDirectories(entryPath);
@@ -187,7 +192,8 @@ public class ZipUtils {
                     continue;
                 }
                 Files.createDirectories(target.getParent());
-                final Path tmp = Files.createTempFile(target.getParent(), target.getFileName().toString(), ".part");
+                // short temporary name: <name><random>.part could exceed the 255 character limit for long names
+                final Path tmp = Files.createTempFile(target.getParent(), "unz", ".part");
                 try {
                     try (InputStream inputStream = zipFile.getInputStream(entry);
                          OutputStream out = Files.newOutputStream(tmp)) {

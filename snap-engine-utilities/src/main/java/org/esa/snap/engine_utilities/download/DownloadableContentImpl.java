@@ -187,7 +187,9 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
 
                 int localVersion = localVersionMap.getPropertyInt(localZipFile.getName());
 
-                if(remoteVersion != 0 && localVersion != 0 && remoteVersion == localVersion) {
+                // the recorded version only counts while the archive is still there (it may have been discarded as
+                // unreadable, renamed to *.corrupt or deleted by the user)
+                if(remoteVersion != 0 && localVersion != 0 && remoteVersion == localVersion && localZipFile.isFile()) {
                     newVersion = false;
                 }
             }
@@ -298,7 +300,8 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
         final URLConnection urlConnection = openFollowingRedirects(fileUrl);
         final long contentLength = urlConnection.getContentLengthLong();   // -1 when not announced
 
-        final File partFile = File.createTempFile(outputFile.getName() + '.', ".part", outputDir);
+        // a short temporary name: <name><random>.part could exceed the 255 character limit for long names
+        final File partFile = File.createTempFile("dl_", ".part", outputDir);
         final StatusProgressMonitor pm = new StatusProgressMonitor(StatusProgressMonitor.TYPE.DATA_TRANSFER);
         boolean complete = false;
         try {
@@ -466,7 +469,7 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
                 if (!cacheFolder.isDirectory() && !cacheFolder.mkdirs()) {
                     throw new IOException("Unable to create " + cacheFolder);
                 }
-                final File partFile = File.createTempFile(baseName + '.', ".part", cacheFolder);
+                final File partFile = File.createTempFile("unz", ".part", cacheFolder);
                 boolean complete = false;
                 try {
                     try (InputStream zipInputStream = zip.getInputStream(zipEntry)) {
