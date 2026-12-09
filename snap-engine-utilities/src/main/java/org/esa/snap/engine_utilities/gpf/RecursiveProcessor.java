@@ -46,18 +46,22 @@ public abstract class RecursiveProcessor {
                 try {
                     final Product sourceProduct = CommonReaders.readProduct(file);
                     if (sourceProduct != null) {
-                        if (productTypeExemptions != null && TestUtils.containsProductType(productTypeExemptions, sourceProduct.getProductType()))
-                            continue;
+                        try {
+                            if (productTypeExemptions != null && TestUtils.containsProductType(productTypeExemptions, sourceProduct.getProductType()))
+                                continue;
 
-                        process(sourceProduct);
+                            process(sourceProduct);
 
-                        ++iterations;
+                            ++iterations;
+                        } finally {
+                            sourceProduct.dispose();   // one open product per file used to accumulate
+                        }
                     }
                 } catch (Exception e) {
                     boolean ok = false;
                     if (exceptionExemptions != null) {
                         for (String exemption : exceptionExemptions) {
-                            if (e.getMessage().contains(exemption)) {
+                            if (e.getMessage() != null && e.getMessage().contains(exemption)) {
                                 ok = true;
                                 System.out.println("Exemption for " + e.getMessage());
                                 break;

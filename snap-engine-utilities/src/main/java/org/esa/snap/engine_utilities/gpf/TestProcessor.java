@@ -138,9 +138,16 @@ public class TestProcessor {
         subsetDef.setTreatVirtualBandsAsRealBands(true);
 
         final Product subsetProduct = subsetReader.readProductNodes(sourceProduct, subsetDef);
-        final File tmpFile = new File(SystemUtils.getCacheDir(), "tmp_subset.dim");
-        final WriteOp writer = new WriteOp(subsetProduct, tmpFile, DimapProductConstants.DIMAP_FORMAT_NAME);
-        writer.writeProduct(ProgressMonitor.NULL);
+        // a name of its own: parallel test forks used to overwrite one shared tmp_subset.dim
+        final File tmpFile = new File(SystemUtils.getCacheDir(), "tmp_subset_" + ProcessHandle.current().pid() + '_'
+                + System.nanoTime() + DimapProductConstants.DIMAP_HEADER_FILE_EXTENSION);
+        tmpFile.deleteOnExit();
+        try {
+            final WriteOp writer = new WriteOp(subsetProduct, tmpFile, DimapProductConstants.DIMAP_FORMAT_NAME);
+            writer.writeProduct(ProgressMonitor.NULL);
+        } finally {
+            subsetProduct.dispose();
+        }
 
         return ProductIO.readProduct(tmpFile);
     }
@@ -165,9 +172,12 @@ public class TestProcessor {
             }
         }
 
-        ProductReader reader = null;
+        final ProductReaderPlugIn formatPlugIn;
         if(format != null) {
-            reader = ProductIO.getProductReader(format);
+            final ProductReader formatReader = ProductIO.getProductReader(format);
+            formatPlugIn = formatReader != null ? formatReader.getReaderPlugIn() : null;
+        } else {
+            formatPlugIn = null;
         }
 
         final File[] fileList = origFolder.listFiles(new ProductFunctions.ValidProductFileFilter());
@@ -177,14 +187,17 @@ public class TestProcessor {
                     break;
 
                 try {
-                    if (reader != null) {
-                        if (reader.getReaderPlugIn().getDecodeQualification(file) != DecodeQualification.INTENDED) {
+                    // a reader per file: with no format given, the reader of the first file used to be kept, so every
+                    // other product that was not INTENDED for that reader was skipped silently
+                    final ProductReader reader;
+                    if (formatPlugIn != null) {
+                        if (formatPlugIn.getDecodeQualification(file) != DecodeQualification.INTENDED) {
                             continue;
                         }
+                        reader = formatPlugIn.createReaderInstance();
                     } else {
-                        reader = CommonReaders.findCommonProductReader(file);
-                        if (reader == null)
-                            reader = ProductIO.getProductReaderForInput(file);
+                        final ProductReader common = CommonReaders.findCommonProductReader(file);
+                        reader = common != null ? common : ProductIO.getProductReaderForInput(file);
                     }
                     if (reader != null) {
                         try(final Product sourceProduct = reader.readProductNodes(file, null)) {
@@ -330,10 +343,9 @@ public class TestProcessor {
                     try {
                         SystemUtils.LOG.info("Reading [" + iterations + "] " + file.toString());
 
-                        if(reader == null) {
-                            reader = readerPlugin.createReaderInstance();
-                        }
-                        try(final Product product = reader.readProductNodes(file, null)) {
+                        // a new reader per file: closing the product disposes its reader
+                        final ProductReader fileReader = readerPlugin.createReaderInstance();
+                        try(final Product product = fileReader.readProductNodes(file, null)) {
                             if (containsProductType(productTypeExemptions, product.getProductType()))
                                 continue;
                             TestUtils.verifyProduct(product, true, true, false);
