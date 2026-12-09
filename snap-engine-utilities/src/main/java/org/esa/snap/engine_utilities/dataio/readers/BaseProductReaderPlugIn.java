@@ -17,7 +17,6 @@
 
 package org.esa.snap.engine_utilities.dataio.readers;
 
-import eu.esa.snap.core.lib.FileHelper;
 import org.esa.snap.engine_utilities.dataio.VirtualDirEx;
 import org.esa.snap.core.dataio.AbstractProductReader;
 import org.esa.snap.core.dataio.DecodeQualification;
@@ -29,10 +28,12 @@ import org.esa.snap.core.util.io.SnapFileFilter;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URL;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
@@ -48,7 +49,17 @@ public abstract class BaseProductReaderPlugIn implements ProductReaderPlugIn {
 
     private static final Logger logger = Logger.getLogger(BaseProductReaderPlugIn.class.getName());
 
-    private static Map<Object, String[]> CACHED_FILES = new WeakHashMap<>();
+    private static final int MAX_CACHED_ARCHIVES = 64;
+    /**
+     * Archive listings shared by all plug-ins probing the same input, keyed by path, size and modification time (so a
+     * replaced archive is listed again). Bounded LRU; all access synchronized on the map.
+     */
+    private static final Map<String, String[]> CACHED_FILES = new LinkedHashMap<String, String[]>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String[]> eldest) {
+            return size() > MAX_CACHED_ARCHIVES;
+        }
+    };
 
     protected final ProductContentEnforcer enforcer;
     private final Path colorPaletteFilePath;
@@ -74,18 +85,44 @@ public abstract class BaseProductReaderPlugIn implements ProductReaderPlugIn {
             }
             String colorPaletteFileName = colorPaletteFilePathFromSources.substring(index);
             this.colorPaletteFilePath = SystemUtils.getAuxDataPath().resolve("color_palettes").resolve(colorPaletteFileName);
-            if (!Files.exists(this.colorPaletteFilePath)) {
+            if (!isNonEmptyFile(this.colorPaletteFilePath)) {   // an empty file is a leftover of an interrupted copy
                 URL colorPaletteFileURLFromSources = getClass().getClassLoader().getResource(colorPaletteFilePathFromSources);
                 if (colorPaletteFileURLFromSources == null) {
                     logger.log(Level.SEVERE, "The reader color palette file '" + colorPaletteFilePathFromSources + "' does not exist in the sources.");
                 } else {
                     try {
-                        FileHelper.copyFile(colorPaletteFileURLFromSources, this.colorPaletteFilePath);
+                        copyAtomically(colorPaletteFileURLFromSources, this.colorPaletteFilePath);
                     } catch (IOException ex) {
                         logger.log(Level.SEVERE, String.format("Unable to copy the reader color palette '%s' from the sources.", colorPaletteFilePathFromSources), ex);
                     }
                 }
             }
+        }
+    }
+
+    private static boolean isNonEmptyFile(final Path path) {
+        try {
+            return Files.isRegularFile(path) && Files.size(path) > 0;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** copies to a temporary file next to the target and moves it into place: no partial file, also across JVMs */
+    private static void copyAtomically(final URL source, final Path target) throws IOException {
+        Files.createDirectories(target.getParent());
+        final Path tmp = Files.createTempFile(target.getParent(), target.getFileName().toString(), ".part");
+        try {
+            try (InputStream in = source.openStream()) {
+                Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+            }
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
         }
     }
 
@@ -97,49 +134,72 @@ public abstract class BaseProductReaderPlugIn implements ProductReaderPlugIn {
         return AbstractProductReader.convertInputToPath(input);
     }
 
+    /**
+     * Never throws: any failure while probing the input means {@link DecodeQualification#UNABLE}.
+     */
     @Override
     public DecodeQualification getDecodeQualification(Object input) {
-        Path inputPath = convertInputToPath(input);
-        VirtualDirEx virtualDir;
         try {
-            virtualDir = VirtualDirEx.build(inputPath, false, true);
-        } catch (Throwable e) { //getDecodeQualification should not throw any exception, so use Throwable instead of IOException
+            return computeDecodeQualification(input);
+        } catch (Exception | LinkageError e) {
+            // listing a malformed archive can throw runtime exceptions (e.g. invalid entry names)
+            logger.log(Level.FINE, "Cannot qualify " + input + ": " + e);
             return DecodeQualification.UNABLE;
         }
-        DecodeQualification returnValue = DecodeQualification.UNABLE;
-        Pattern[] patternList = this.enforcer.getMinimalFilePatternList();
+    }
+
+    private DecodeQualification computeDecodeQualification(Object input) throws IOException {
+        final Path inputPath = convertInputToPath(input);
+        if (inputPath == null) {
+            return DecodeQualification.UNABLE;
+        }
+        final Pattern[] patternList = this.enforcer.getMinimalFilePatternList();
         String[] filteredFiles = null;
-        if (virtualDir.isCompressed()) {
-            // the selected file is an archive
-            String[] availableFiles = CACHED_FILES.get(input);
-            if (availableFiles == null) {
-                // list all the files without filters and apply the filters later
-                availableFiles = virtualDir.listAll();
+        try (VirtualDirEx virtualDir = VirtualDirEx.build(inputPath, false, true)) {
+            if (virtualDir.isCompressed()) {
+                // the selected file is an archive
+                final String key = cacheKey(inputPath);
+                String[] availableFiles;
+                synchronized (CACHED_FILES) {
+                    availableFiles = CACHED_FILES.get(key);
+                }
                 if (availableFiles == null) {
-                    //throw new NullPointerException("The files array is null."); //getDecodeQualification should not throw any exception
-                    return DecodeQualification.UNABLE;
+                    // list all the files without filters and apply the filters later
+                    availableFiles = virtualDir.listAll();
+                    if (availableFiles == null) {
+                        return DecodeQualification.UNABLE;
+                    }
+                    synchronized (CACHED_FILES) {
+                        CACHED_FILES.put(key, availableFiles);
+                    }
                 }
-                CACHED_FILES.put(input, availableFiles);
-            }
-            // apply the reader plugin filters
-            List<String> filteredFileNames = new ArrayList<String>();
-            for (int i=0; i<availableFiles.length; i++) {
-                if (VirtualDirEx.matchFilters(availableFiles[i], patternList)) {
-                    filteredFileNames.add(availableFiles[i]);
+                // apply the reader plugin filters
+                final List<String> filteredFileNames = new ArrayList<>();
+                for (String availableFile : availableFiles) {
+                    if (VirtualDirEx.matchFilters(availableFile, patternList)) {
+                        filteredFileNames.add(availableFile);
+                    }
                 }
-            }
-            filteredFiles = new String[filteredFileNames.size()];
-            filteredFileNames.toArray(filteredFiles);
-        } else if (Files.isRegularFile(inputPath)) {
-            boolean matches = Arrays.stream(patternList).anyMatch(p -> p.matcher(inputPath.getFileName().toString()).matches());
-            if (matches) {
-                filteredFiles = virtualDir.listAll(patternList);
+                filteredFiles = filteredFileNames.toArray(new String[0]);
+            } else if (Files.isRegularFile(inputPath)) {
+                boolean matches = Arrays.stream(patternList).anyMatch(p -> p.matcher(inputPath.getFileName().toString()).matches());
+                if (matches) {
+                    filteredFiles = virtualDir.listAll(patternList);
+                }
             }
         }
         if (filteredFiles != null && filteredFiles.length >= patternList.length && this.enforcer.isConsistent(filteredFiles)) {
-            returnValue = DecodeQualification.INTENDED;
+            return DecodeQualification.INTENDED;
         }
-        return returnValue;
+        return DecodeQualification.UNABLE;
+    }
+
+    private static String cacheKey(final Path path) {
+        try {
+            return path.toAbsolutePath() + "|" + Files.size(path) + "|" + Files.getLastModifiedTime(path).toMillis();
+        } catch (IOException e) {
+            return path.toAbsolutePath().toString();
+        }
     }
 
     @Override
@@ -192,7 +252,8 @@ public abstract class BaseProductReaderPlugIn implements ProductReaderPlugIn {
         if (parent == null)
             return null;
         List<String> files = new ArrayList<>();
-        Files.walkFileTree(Paths.get(parent.getAbsolutePath()),
+        final Path parentPath = Paths.get(parent.getAbsolutePath());
+        Files.walkFileTree(parentPath,
                 EnumSet.noneOf(FileVisitOption.class),
                 depth,
                 new FileVisitor<Path>() {
@@ -203,7 +264,7 @@ public abstract class BaseProductReaderPlugIn implements ProductReaderPlugIn {
 
                     @Override
                     public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                        files.add(file.toFile().getAbsolutePath().replace(parent.getAbsolutePath(), "").substring(1));
+                        files.add(parentPath.relativize(file).toString());
                         return FileVisitResult.CONTINUE;
                     }
 
@@ -231,7 +292,7 @@ public abstract class BaseProductReaderPlugIn implements ProductReaderPlugIn {
         public BaseProductFileFilter(BaseProductReaderPlugIn plugIn, int folderDepth) {
             super(plugIn.getFormatNames()[0], plugIn.getDefaultFileExtensions(), plugIn.getDescription(Locale.getDefault()));
 
-            this.processed = new HashMap<>();
+            this.processed = new ConcurrentHashMap<>();   // JFileChooser calls accept from a background thread
             this.depth = folderDepth;
         }
 
@@ -247,6 +308,8 @@ public abstract class BaseProductReaderPlugIn implements ProductReaderPlugIn {
                         processed.put(folder, shouldAccept);
                     } catch (IOException e) {
                         Logger.getLogger(BaseProductFileFilter.class.getName()).warning(e.getMessage());
+                        shouldAccept = false;
+                        processed.put(folder, false);
                     }
                 } else {
                     shouldAccept = processed.get(folder);
