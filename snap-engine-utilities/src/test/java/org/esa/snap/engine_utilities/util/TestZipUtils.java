@@ -62,6 +62,8 @@ public class TestZipUtils {
     public void getRootFolderReleasesTheZip() throws Exception {
         final File zip = zip();
         assertEquals("PRODUCT/", ZipUtils.getRootFolder(zip, ".vol"));
+        // the header name is matched case-insensitively, as the entry name already was
+        assertEquals("PRODUCT/", ZipUtils.getRootFolder(zip, ".VOL"));
         Files.delete(zip.toPath());
         assertTrue(!zip.exists());
     }

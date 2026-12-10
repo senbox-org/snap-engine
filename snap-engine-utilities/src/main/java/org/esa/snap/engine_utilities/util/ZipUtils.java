@@ -93,10 +93,11 @@ public class ZipUtils {
 
     public static String getRootFolder(final File file, final String headerFileName) throws IOException {
         final Optional result;
+        final String header = headerFileName.toLowerCase(); // the entry name is lower-cased: a mixed-case name never matched
         try (ZipFile productZip = new ZipFile(file, ZipFile.OPEN_READ)) { // was never closed
             result = productZip.stream()
                     .filter(ze -> !ze.isDirectory())
-                    .filter(ze -> ze.getName().toLowerCase().endsWith(headerFileName))
+                    .filter(ze -> ze.getName().toLowerCase().endsWith(header))
                     .findFirst();
         }
         if (result.isPresent()) {
