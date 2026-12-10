@@ -385,7 +385,7 @@ public class IOHelper {
             return false;
         }
         try {
-            if (Files.getFileAttributeView(file, DosFileAttributeView.class) != null) {
+            if (Files.getFileAttributeView(file, DosFileAttributeView.class) != null && System.getProperty("os.name").toLowerCase().startsWith("windows")) {
                 Files.setAttribute(file, "dos:readonly", true);
             } else {
                 final Set<PosixFilePermission> perms = Files.getPosixFilePermissions(file);
