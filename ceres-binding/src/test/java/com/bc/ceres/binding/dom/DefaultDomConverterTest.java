@@ -123,7 +123,7 @@ public class DefaultDomConverterTest {
     public void testSimplePojoToDom() throws ValidationException, ConversionException {
         final String expectedXml = ""
                                    + "<parameters>\n"
-                                   + "  <fileField>" + Path.of("C:/data/dat.ini") + "</fileField>\n"
+                                   + "  <fileField>" + Path.of("C:/data/dat.ini").toAbsolutePath() + "</fileField>\n"
                                    + "  <stringField>This is a test.</stringField>\n"
                                    + "  <intField>43</intField>\n"
                                    + "  <doubleArrayField>0.1,0.2,-0.4</doubleArrayField>\n"
@@ -133,7 +133,7 @@ public class DefaultDomConverterTest {
         value.intField = 43;
         value.stringField = "This is a test.";
         value.doubleArrayField = new double[]{0.1, 0.2, -0.4};
-        value.fileField = Path.of("C:/data/dat.ini");
+        value.fileField = Path.of("C:/data/dat.ini").toAbsolutePath();
         convertValueToDom(value, dom);
         assertEquals(expectedXml, getXml(dom));
     }
@@ -142,7 +142,7 @@ public class DefaultDomConverterTest {
     public void testSimplePojoWithNullArrayToDom() throws ValidationException, ConversionException {
         final String expectedXml = ""
                                    + "<parameters>\n"
-                                   + "  <fileField>" + Path.of("C:/data/dat.ini") + "</fileField>\n"
+                                   + "  <fileField>" + Path.of("C:/data/dat.ini").toAbsolutePath() + "</fileField>\n"
                                    + "  <stringField>This is a test.</stringField>\n"
                                    + "  <intField>43</intField>\n"
                                    + "</parameters>";
@@ -151,7 +151,7 @@ public class DefaultDomConverterTest {
         value.intField = 43;
         value.stringField = "This is a test.";
         value.doubleArrayField = null;
-        value.fileField = Path.of("C:/data/dat.ini");
+        value.fileField = Path.of("C:/data/dat.ini").toAbsolutePath();
         convertValueToDom(value, dom);
         assertEquals(expectedXml, getXml(dom));
     }
@@ -245,7 +245,7 @@ public class DefaultDomConverterTest {
     public void testDomToArrayPojo() throws ConversionException {
         final String expectedXml = ""
                                    + "<parameters>\n"
-                                   + "  <fileField>" + Path.of("C:/data/dat.ini") + "</fileField>\n"
+                                   + "  <fileField>" + Path.of("C:/data/dat.ini").toAbsolutePath() + "</fileField>\n"
                                    + "  <stringField>This is a test.</stringField>\n"
                                    + "  <intField>43</intField>\n"
                                    + "  <doubleArrayField>0.1,0.2,-0.4</doubleArrayField>\n"
@@ -255,7 +255,7 @@ public class DefaultDomConverterTest {
         value.intField = 43;
         value.stringField = "This is a test.";
         value.doubleArrayField = new double[]{0.1, 0.2, -0.4};
-        value.fileField = Path.of("C:/data/dat.ini");
+        value.fileField = Path.of("C:/data/dat.ini").toAbsolutePath();
         convertValueToDom(value, dom);
         assertEquals(expectedXml, getXml(dom));
     }
