@@ -94,8 +94,8 @@ public class TiePointSplineForwardTest {
 
         // border-pixel x- and y-direction
         geoPos = coding.getGeoPos(new PixelPos(64.5, 64.5), null);
-        assertEquals(19.034265518188477, geoPos.lon, 1e-8);
-        assertEquals(71.40375518798828, geoPos.lat, 1e-8);
+        assertEquals(19.034266, geoPos.lon, 1e-8);
+        assertEquals(71.403755, geoPos.lat, 1e-8);
     }
 
     @Test

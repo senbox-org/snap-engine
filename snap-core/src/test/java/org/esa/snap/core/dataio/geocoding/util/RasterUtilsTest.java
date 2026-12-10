@@ -1,5 +1,6 @@
 package org.esa.snap.core.dataio.geocoding.util;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.dataio.geocoding.AMSRE;
 import org.esa.snap.core.dataio.geocoding.AMSUB;
 import org.esa.snap.core.dataio.geocoding.Discontinuity;
@@ -187,5 +188,28 @@ public class RasterUtilsTest {
         assertEquals(floats.length, doubles.length);
         assertEquals(7.0, doubles[1], 1e-8);
         assertEquals(9.0, doubles[3], 1e-8);
+    }
+
+    @Test
+    @STTM("SNAP-4401")
+    public void testContainsInvalidGeoPos_none() {
+        assertFalse(RasterUtils.containsInvalidGeoPos(MERIS.MER_FSG_LON, MERIS.MER_FSG_LAT, 26));
+        assertFalse(RasterUtils.containsInvalidGeoPos(MERIS.MER_RR_LON, MERIS.MER_RR_LAT, 5));
+    }
+
+    @Test
+    @STTM("SNAP-4401")
+    public void testContainsInvalidGeoPos() {
+        double[] longitudes = new double[]{14.37, 32.99, -999, 144.09,
+                2.05, 11.87, 115.3, 160.25,
+                -11.13, -15.76, -151.63, 178.72,
+                -23.9, -40.01, -115.36, -163.88f
+        };
+        double[] latitudes = new double[]{89.28, 89.59, -999, 89.46,
+                89.32, 89.67, 89.87, 89.51,
+                89.32, 89.68, 89.92, 89.52,
+                89.3, 89.62, 89.79, 89.48f
+        };
+        assertTrue(RasterUtils.containsInvalidGeoPos(longitudes, latitudes, 4));
     }
 }

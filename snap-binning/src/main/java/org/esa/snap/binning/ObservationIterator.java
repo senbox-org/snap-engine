@@ -172,7 +172,10 @@ abstract class ObservationIterator implements Iterator<Observation> {
         return new ObservationImpl(geoPos.lat, geoPos.lon, mjd, samples);
     }
 
-    private boolean acceptGeoPos(GeoPos geoPos) {
+    boolean acceptGeoPos(GeoPos geoPos) {
+        if (!geoPos.isValid()) {
+            return false;
+        }
         return region == null || region.contains(geometryFactory.createPoint(new Coordinate(geoPos.lon, geoPos.lat)));
 
     }
