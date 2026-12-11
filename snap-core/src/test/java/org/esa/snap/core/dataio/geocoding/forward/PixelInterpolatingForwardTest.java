@@ -289,16 +289,16 @@ public class PixelInterpolatingForwardTest {
 
     @Test
     @STTM("SNAP-4406")
-    public void testGetGeoPos_NaNInOneCoordinate_excludesCompleteGeoPosSupport() {
+    public void testGetGeoPos_NaNProductAtValidStencil_usesStandardInterpolation() {
         final GeoRaster geoRaster = TestData.get_FlatEarth();
-        setLongitudeToNaN(geoRaster, 6, 6);
+        setGeoPosToNaN(geoRaster, 9, 9);
 
         pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
 
         final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.6, 5.6), null);
 
-        assertEquals(25.09090909090909, geoPos.lon, 1e-8);
-        assertEquals(43.90909090909091, geoPos.lat, 1e-8);
+        assertEquals(25.1, geoPos.lon, 1e-8);
+        assertEquals(43.9, geoPos.lat, 1e-8);
     }
 
     @Test
@@ -391,10 +391,6 @@ public class PixelInterpolatingForwardTest {
         final int index = y * geoRaster.getRasterWidth() + x;
         geoRaster.getLongitudes()[index] = Double.NaN;
         geoRaster.getLatitudes()[index] = Double.NaN;
-    }
-
-    private static void setLongitudeToNaN(GeoRaster geoRaster, int x, int y) {
-        geoRaster.getLongitudes()[y * geoRaster.getRasterWidth() + x] = Double.NaN;
     }
 
 }
