@@ -501,7 +501,7 @@ public class IOHelper {
                 return stream.filter(filter).toList();
             }
             return stream.toList();
-        } catch (IOException ignored) {
+        } catch (Exception ignored) {
         }
         return null;
     }
