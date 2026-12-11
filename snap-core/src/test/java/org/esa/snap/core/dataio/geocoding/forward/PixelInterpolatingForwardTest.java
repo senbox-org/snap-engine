@@ -1,5 +1,7 @@
 package org.esa.snap.core.dataio.geocoding.forward;
 
+import com.bc.ceres.annotation.STTM;
+import org.esa.snap.core.dataio.geocoding.ComponentGeoCoding;
 import org.esa.snap.core.dataio.geocoding.ForwardCoding;
 import org.esa.snap.core.dataio.geocoding.GeoRaster;
 import org.esa.snap.core.dataio.geocoding.TestData;
@@ -9,6 +11,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class PixelInterpolatingForwardTest {
@@ -239,4 +242,155 @@ public class PixelInterpolatingForwardTest {
             assertEquals(expGeoLat[i], geoPos.lat, 1e-8);
         }
     }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_NaNAtZeroWeightStencilPoint_returnsStoredCenterGeoPos() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 6, 6);
+
+        pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.5, 5.5), null);
+
+        assertEquals(25.0, geoPos.lon, 1e-8);
+        assertEquals(44.0, geoPos.lat, 1e-8);
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_MultipleNaNAtZeroWeightStencilPoints_returnsStoredCenterGeoPos() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 6, 5);
+        setGeoPosToNaN(geoRaster, 5, 6);
+        setGeoPosToNaN(geoRaster, 6, 6);
+
+        pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.5, 5.5), null);
+
+        assertEquals(25.0, geoPos.lon, 1e-8);
+        assertEquals(44.0, geoPos.lat, 1e-8);
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_NaNAtNonZeroWeightStencilPoint_renormalizesValidWeights() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 6, 6);
+
+        pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.6, 5.6), null);
+
+        assertEquals(25.09090909090909, geoPos.lon, 1e-8);
+        assertEquals(43.90909090909091, geoPos.lat, 1e-8);
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_NaNProductAtValidStencil_usesStandardInterpolation() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 9, 9);
+
+        pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.6, 5.6), null);
+
+        assertEquals(25.1, geoPos.lon, 1e-8);
+        assertEquals(43.9, geoPos.lat, 1e-8);
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_NaNAtQueriedPixelCenter_returnsInvalidGeoPos() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 5, 5);
+
+        pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.5, 5.5), null);
+
+        assertFalse(geoPos.isValid());
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_TwoNaNAtNonZeroWeightStencilPoints_returnsInvalidGeoPos() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 6, 5);
+        setGeoPosToNaN(geoRaster, 6, 6);
+
+        pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.6, 5.6), null);
+
+        assertFalse(geoPos.isValid());
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_ThreeNaNAtNonZeroWeightStencilPoints_returnsInvalidGeoPos() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 6, 5);
+        setGeoPosToNaN(geoRaster, 5, 6);
+        setGeoPosToNaN(geoRaster, 6, 6);
+
+        pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.6, 5.6), null);
+
+        assertFalse(geoPos.isValid());
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_FourNaNAtNonZeroWeightStencilPoints_returnsInvalidGeoPos() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 5, 5);
+        setGeoPosToNaN(geoRaster, 6, 5);
+        setGeoPosToNaN(geoRaster, 5, 6);
+        setGeoPosToNaN(geoRaster, 6, 6);
+
+        pixelForward.initialize(geoRaster, false, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(5.6, 5.6), null);
+
+        assertFalse(geoPos.isValid());
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_NaNAtNonZeroWeightStencilPointAcrossAntiMeridian_renormalizesAndWrapsLongitude() {
+        final GeoRaster geoRaster = TestData.get_AMSUB();
+        setGeoPosToNaN(geoRaster, 25, 5);
+
+        pixelForward.initialize(geoRaster, true, true, new PixelPos[0]);
+
+        final GeoPos geoPos = pixelForward.getGeoPos(new PixelPos(24.6, 4.6), null);
+
+        assertEquals(179.85943636363637, geoPos.lon, 1e-8);
+        assertEquals(-71.83958181818182, geoPos.lat, 1e-8);
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testGetGeoPos_NaNAtRasterBorder_selectsNaNHandlingInterpolator() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        setGeoPosToNaN(geoRaster, 9, 9);
+        final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, pixelForward, null);
+        geoCoding.initialize();
+
+        final GeoPos geoPos = geoCoding.getGeoPos(new PixelPos(8.5, 8.5), null);
+
+        assertEquals(28.0, geoPos.lon, 1e-8);
+        assertEquals(41.0, geoPos.lat, 1e-8);
+    }
+
+    private static void setGeoPosToNaN(GeoRaster geoRaster, int x, int y) {
+        final int index = y * geoRaster.getRasterWidth() + x;
+        geoRaster.getLongitudes()[index] = Double.NaN;
+        geoRaster.getLatitudes()[index] = Double.NaN;
+    }
+
 }
