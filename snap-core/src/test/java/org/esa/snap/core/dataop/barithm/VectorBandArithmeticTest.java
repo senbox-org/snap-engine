@@ -4,17 +4,21 @@ import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
+import org.esa.snap.core.datamodel.RasterDataNode;
 import org.esa.snap.core.datamodel.VirtualBand;
 import org.esa.snap.core.dataio.dimap.DimapProductReader;
 import org.esa.snap.core.dataio.dimap.DimapProductReaderPlugIn;
 import org.esa.snap.core.dataio.dimap.DimapProductWriter;
 import org.esa.snap.core.dataio.dimap.DimapProductWriterPlugIn;
 import org.esa.snap.core.jexp.ParseException;
+import org.esa.snap.core.jexp.Namespace;
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.Term.VectorTerm;
 import org.esa.snap.core.jexp.VectorEvalEnv;
 import org.esa.snap.core.jexp.WritableNamespace;
 import org.esa.snap.core.jexp.impl.ParserImpl;
+import org.esa.snap.core.jexp.impl.NamespaceImpl;
+import org.esa.snap.core.jexp.impl.SymbolFactory;
 import org.esa.snap.core.jexp.impl.TermDecompiler;
 import org.junit.Test;
 import org.junit.Rule;
@@ -22,6 +26,9 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.awt.Color;
+import java.util.IdentityHashMap;
+import java.util.Map;
 
 import static org.junit.Assert.*;
 
@@ -199,6 +206,176 @@ public class VectorBandArithmeticTest {
             reader.close();
             writer.close();
             source.dispose();
+        }
+    }
+
+
+    @Test
+    @STTM("SNAP-4335")
+    public void namedVectorsAndScalarFunctionSurviveRoundTrip() throws ParseException {
+        Product product = new Product("source", "type", 2, 1);
+        Map<RasterDataNode, float[]> samples = new IdentityHashMap<>();
+        addBand(product, samples, "B1", 2, 4);
+        addBand(product, samples, "B2", 6, 8);
+        addBand(product, samples, "U1", 1, 2);
+        addBand(product, samples, "U2", 3, 4);
+
+        WritableNamespace namespace = BandArithmetic.createDefaultNamespace(new Product[]{product}, 0);
+        namespace.registerSymbol(new VectorNodeSymbol("blue_bands", new String[]{"B1", "B2"}));
+        namespace.registerSymbol(new VectorNodeSymbol("blue_unc", new String[]{"U1", "U2"}));
+        namespace.registerSymbol(SymbolFactory.createConstant("LAT", 1.0));
+
+        String expression = "blue_bands * atan(LAT) + sqrt(blue_unc * blue_unc)";
+        Term original = new ParserImpl(namespace, false).parse(expression);
+
+        double angle = Math.atan(1.0);
+        assertRoundTrip(expression, original, namespace, samples, new double[][]{
+                {2 * angle + 1, 4 * angle + 2},
+                {6 * angle + 3, 8 * angle + 4}
+        });
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void vectorArgumentsAndLiteralExpressionsSurviveRoundTrip() throws ParseException {
+        Product product = new Product("source", "type", 2, 1);
+        Map<RasterDataNode, float[]> samples = new IdentityHashMap<>();
+        addBand(product, samples, "B1", 1, 4);
+        addBand(product, samples, "B2", 2, 5);
+        addBand(product, samples, "B3", 4, 9);
+        addBand(product, samples, "B4", 6, 8);
+
+        String expression = "avg([B1, B2], [B3, B4]) + [sqrt(B3), B4 * 2]";
+
+        assertRoundTrip(expression, BandArithmetic.parseExpression(expression, product),
+                BandArithmetic.createDefaultNamespace(new Product[]{product}, 0), samples,
+                new double[][]{{4.5, 9.5}, {16.0, 22.5}});
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void conditionMaskAndQualifiedBandNamesSurviveRoundTrip() throws ParseException {
+        Product first = new Product("first", "type", 3, 1);
+        Product second = new Product("second", "type", 3, 1);
+        first.setRefNo(1);
+        second.setRefNo(2);
+
+        Map<RasterDataNode, float[]> samples = new IdentityHashMap<>();
+        addBand(first, samples, "blue band", 1, -1, 1);
+        addBand(second, samples, "blue band", 2, 2, 2);
+        addBand(first, samples, "B1", 8, 10, 12);
+        addBand(first, samples, "B2", 6, 4, 8);
+        RasterDataNode cloud = first.addMask("cloud", "B1 > 0", "", Color.RED, 0.5);
+        samples.put(cloud, new float[]{0, 0, 1});
+        Product[] products = {first, second};
+
+        String expression = "(['blue band', '$2.blue band'] > 0) && !cloud ? [B1, B2] / 2.0 : [0.0, 0.0]";
+
+        assertRoundTrip(expression, BandArithmetic.parseExpression(expression, products, 0),
+                BandArithmetic.createDefaultNamespace(products, 0), samples,
+                new double[][]{{4.0, 0.0, 0.0}, {3.0, 2.0, 0.0}});
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void localVariableWithBoundsSurvivesRoundTrip() throws ParseException {
+        Product product = new Product("source", "type", 2, 1);
+        Map<RasterDataNode, float[]> samples = new IdentityHashMap<>();
+        addBand(product, samples, "B1", 1, 2);
+        addBand(product, samples, "B2", 3, 4);
+
+        String expression = "var(\"scale\", 2.0, 0.0, 10.0, 0.5) * [B1, B2] + scale";
+
+        assertRoundTrip(expression, BandArithmetic.parseExpression(expression, product),
+                BandArithmetic.createDefaultNamespace(new Product[]{product}, 0), samples,
+                new double[][]{{4.0, 6.0}, {8.0, 10.0}});
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void scalarComponentsWithLocalVariablesCreateVirtualBandImages() throws ParseException {
+        Product product = new Product("source", "type", 2, 1);
+        Band first = product.addBand("B1", ProductData.TYPE_FLOAT32);
+        Band second = product.addBand("B2", ProductData.TYPE_FLOAT32);
+        first.setRasterData(ProductData.createInstance(new float[]{1, 2}));
+        second.setRasterData(ProductData.createInstance(new float[]{3, 4}));
+        String expression = "var(\"scale\", 2.0, 0.0, 10.0, 0.5) * [B1, B2] + scale";
+        Term[] components = BandArithmetic.parseExpression(expression, product).evalV(null);
+        double[][] expected = {{4.0, 6.0}, {8.0, 10.0}};
+
+        for (int i = 0; i < components.length; i++) {
+            String scalarExpression = new TermDecompiler().decompile(components[i]);
+            VirtualBand band = new VirtualBand("result_" + i, ProductData.TYPE_FLOAT32, 2, 1, scalarExpression);
+            product.addBand(band);
+            for (int x = 0; x < expected[i].length; x++) {
+                assertEquals(scalarExpression, expected[i][x], band.getSourceImage().getData().getSampleDouble(x, 0, 0), 0.0);
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void floatingPointGroupingSurvivesRoundTrip() throws ParseException {
+        Product product = new Product("source", "type", 2, 1);
+        Map<RasterDataNode, float[]> samples = new IdentityHashMap<>();
+        addBand(product, samples, "B1", 1, 4);
+        addBand(product, samples, "B2", 2, 8);
+
+        String expression = "1.0e16 + (-1.0e16 + [B1, B2])";
+
+        assertRoundTrip(expression, BandArithmetic.parseExpression(expression, product),
+                BandArithmetic.createDefaultNamespace(new Product[]{product}, 0), samples,
+                new double[][]{{0.0, 4.0}, {2.0, 8.0}});
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void singleComponentVectorSurvivesRoundTrip() throws ParseException {
+        Product product = new Product("source", "type", 2, 1);
+        Map<RasterDataNode, float[]> samples = new IdentityHashMap<>();
+        addBand(product, samples, "B1", 2, 5);
+        String expression = "[B1] + 1.0";
+
+        assertRoundTrip(expression, BandArithmetic.parseExpression(expression, product),
+                BandArithmetic.createDefaultNamespace(new Product[]{product}, 0), samples,
+                new double[][]{{3.0, 6.0}});
+    }
+
+
+    private static void addBand(Product product, Map<RasterDataNode, float[]> samples, String name, float... values) {
+        Band band = product.addBand(name, ProductData.TYPE_FLOAT32);
+        samples.put(band, values);
+    }
+
+    private static void assertRoundTrip(String expression, Term original, Namespace namespace, Map<RasterDataNode, float[]> samples, double[][] expected) throws ParseException {
+        assertTrue(expression, original.isV());
+        Term[] components = original.evalV(null);
+        assertEquals(expression, expected.length, components.length);
+        TermDecompiler decompiler = new TermDecompiler();
+
+        for (int i = 0; i < components.length; i++) {
+            String scalarExpression = decompiler.decompile(components[i]);
+            Term restored = new ParserImpl(new NamespaceImpl(namespace), false).parse(scalarExpression);
+
+            assertFalse(scalarExpression, restored.isV());
+            assertArrayEquals(scalarExpression, BandArithmetic.getRefRasters(components[i]), BandArithmetic.getRefRasters(restored));
+
+            assertPixelValues(expression, components[i], samples, expected[i]);
+            assertPixelValues(scalarExpression, restored, samples, expected[i]);
+        }
+    }
+
+    private static void assertPixelValues(String expression, Term term, Map<RasterDataNode, float[]> samples, double[] expected) {
+        for (RasterDataSymbol symbol : BandArithmetic.getRefRasterDataSymbols(term)) {
+            float[] data = samples.get(symbol.getRaster());
+            assertNotNull("Missing test data for " + symbol.getName(), data);
+            symbol.setData(data);
+        }
+
+        RasterDataEvalEnv env = new RasterDataEvalEnv(0, 0, expected.length, 1);
+        for (int i = 0; i < expected.length; i++) {
+            env.setElemIndex(i);
+            assertEquals(expression + " at pixel " + i, expected[i], term.evalD(env), 1.0e-10);
         }
     }
 }

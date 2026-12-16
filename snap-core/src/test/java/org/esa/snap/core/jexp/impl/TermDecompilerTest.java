@@ -231,6 +231,59 @@ public class TermDecompilerTest {
     }
 
     @Test
+    @STTM("SNAP-4335")
+    public void preservesVariableDeclarationsAndTheirArguments() throws ParseException {
+        String[] expressions = {
+                "var(\"scale\", 2.0, 0.0, 10.0, 0.5) * 3 + scale",
+                "var(\"count\", 2, 0, 10, 2) + count",
+                "var(\"flag\", true) && flag",
+                "var(\"value\", 1.5, 0.0, 3.0) + value"
+        };
+        TermDecompiler decompiler = new TermDecompiler();
+
+        for (String expression : expressions) {
+            Term original = new ParserImpl().parse(expression);
+            String decompiled = decompiler.decompile(original);
+            Term restored = new ParserImpl().parse(decompiled);
+
+            assertEquals(expression, decompiled);
+            assertEquals(expression, original.getRetType(), restored.getRetType());
+
+            if (original.isB()) {
+                assertEquals(expression, original.evalB(null), restored.evalB(null));
+            } else {
+                assertEquals(expression, original.evalD(null), restored.evalD(null), 0.0);
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void preservesDistinctDeclarationsWithTheSameName() throws ParseException {
+        String expression = "var(\"x\", 1) + var(\"x\", 2) + x";
+        Term original = new ParserImpl().parse(expression);
+        String decompiled = new TermDecompiler().decompile(original);
+        Term restored = new ParserImpl().parse(decompiled);
+
+        assertEquals(expression, decompiled);
+        assertEquals(5, original.evalI(null));
+        assertEquals(5, restored.evalI(null));
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void leavesReferencesToExternalVariablesUnchanged() throws ParseException {
+        DefaultNamespace namespace = new DefaultNamespace();
+        namespace.registerSymbol(SymbolFactory.createVariable("scale", 3.0));
+        Term original = new ParserImpl(namespace).parse("scale + scale");
+        String decompiled = new TermDecompiler().decompile(original);
+        Term restored = new ParserImpl(namespace).parse(decompiled);
+
+        assertEquals("scale + scale", decompiled);
+        assertEquals(6.0, restored.evalD(null), 0.0);
+    }
+
+    @Test
     public void testConst() throws Exception {
         assertEquals("0", decompile("0"));
         assertEquals("1", decompile("1"));

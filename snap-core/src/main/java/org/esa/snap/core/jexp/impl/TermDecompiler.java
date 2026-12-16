@@ -47,6 +47,17 @@ public class TermDecompiler implements TermVisitor<String> {
 
     @Override
     public String visit(Term.Ref term) {
+        Term[] declarationArgs = term.getDeclarationArgs();
+
+        if (declarationArgs != null) {
+            StringJoiner declaration = new StringJoiner(", ", "var(", ")");
+
+            for (Term argument : declarationArgs) {
+                declaration.add(decompile(argument));
+            }
+            return declaration.toString();
+        }
+
         String name = term.getSymbol().getName();
         Tokenizer tokenizer = new Tokenizer(name);
 

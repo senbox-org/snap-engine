@@ -900,7 +900,7 @@ public final class ParserImpl implements Parser {
             WritableNamespace writableNamespace = (WritableNamespace) defaultNamespace;
             writableNamespace.registerSymbol(var);
         }
-        return new Term.Ref(var);
+        return new Term.Ref(var, args);
     }
 
 

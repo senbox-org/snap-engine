@@ -759,13 +759,29 @@ public abstract class Term {
     public static final class Ref extends Term {
 
         protected final Symbol symbol;
+        private final Term[] declarationArgs;
 
         public Ref(final Symbol symbol) {
+            this(symbol, null);
+        }
+
+        /**
+         * Creates a reference that also represents a {@code var(...)} declaration.
+         */
+        public Ref(final Symbol symbol, final Term[] declarationArgs) {
             this.symbol = symbol;
+            this.declarationArgs = declarationArgs;
         }
 
         public Symbol getSymbol() {
             return symbol;
+        }
+
+        /**
+         * Returns the original declaration arguments, or {@code null} for an ordinary reference.
+         */
+        public Term[] getDeclarationArgs() {
+            return declarationArgs;
         }
 
         public Variable getVariable() {
