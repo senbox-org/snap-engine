@@ -25,6 +25,7 @@ import org.esa.snap.core.jexp.Parser;
 import org.esa.snap.core.jexp.Symbol;
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.WritableNamespace;
+import org.esa.snap.core.jexp.Term.VectorTerm;
 import org.esa.snap.core.jexp.impl.DefaultNamespace;
 import org.esa.snap.core.jexp.impl.NamespaceImpl;
 import org.esa.snap.core.jexp.impl.ParserImpl;
@@ -331,6 +332,15 @@ public class BandArithmetic {
      * @return true if the rasters are compatible
      */
     public static boolean areRastersEqualInSize(Term term) {
+        if (term instanceof VectorTerm vectorTerm) {
+            for (Term component : vectorTerm.getComponents()) {
+                if (!areRastersEqualInSize(component)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         final RasterDataSymbol[] rasterDataSymbols = getRefRasterDataSymbols(term);
         if (rasterDataSymbols.length > 1) {
             int referenceWidth = rasterDataSymbols[0].getRaster().getRasterWidth();

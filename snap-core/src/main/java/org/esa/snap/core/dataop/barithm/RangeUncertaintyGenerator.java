@@ -6,6 +6,7 @@ import org.esa.snap.core.jexp.ParseException;
 import org.esa.snap.core.jexp.Symbol;
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.TermTransformer;
+import org.esa.snap.core.jexp.Term.VectorTerm;
 import org.esa.snap.core.jexp.WritableNamespace;
 import org.esa.snap.core.jexp.impl.Functions;
 import org.esa.snap.core.jexp.impl.ParserImpl;
@@ -60,9 +61,13 @@ public class RangeUncertaintyGenerator implements UncertaintyGenerator {
             return Term.ConstD.ZERO;
         }
 
-        // @todo 1 tb/tb write test 2026-12-08
-        public Term visit(Term.ConstV term) {
-            return Term.ConstD.ZERO;
+        @Override
+        public Term visit(VectorTerm term) {
+            Term[] components = term.getChildren();
+            for (int i = 0; i < components.length; i++) {
+                components[i] = apply(components[i]);
+            }
+            return new VectorTerm(components);
         }
 
         @Override

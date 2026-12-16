@@ -1,8 +1,11 @@
 package org.esa.snap.core.jexp.impl;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.jexp.EvalEnv;
 import org.esa.snap.core.jexp.EvalException;
 import org.esa.snap.core.jexp.ParseException;
+import org.esa.snap.core.jexp.Symbol;
+import org.esa.snap.core.jexp.Term;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -130,12 +133,12 @@ public class TermDecompilerTest {
 
         assertEquals("A == 2", decompile("A==2"));
         assertEquals("A == 2 == false", decompile("A==2==false"));
-        assertEquals("A == 2 == false", decompile("A==(2==false)"));
+        assertEquals("A == (2 == false)", decompile("A==(2==false)"));
         assertEquals("A == 2 == false", decompile("(A==2)==false"));
 
         assertEquals("A != 2", decompile("A!=2"));
         assertEquals("A != 2 != false", decompile("A!=2!=false"));
-        assertEquals("A != 2 != false", decompile("A!=(2!=false)"));
+        assertEquals("A != (2 != false)", decompile("A!=(2!=false)"));
         assertEquals("A != 2 != false", decompile("(A!=2)!=false"));
 
         assertEquals("A >= 2", decompile("A>=2"));
@@ -184,6 +187,50 @@ public class TermDecompilerTest {
     }
 
     @Test
+    @STTM("SNAP-4335")
+    public void preservesSymbolNamesWhenDecompiledAndParsedAgain() throws ParseException {
+        String[][] names = {
+                {"B1", "B1"},
+                {"$1.B1", "$1.B1"},
+                {"blue band", "'blue band'"},
+                {"1band", "'1band'"},
+                {"blue-band", "'blue-band'"},
+                {"if", "'if'"},
+                {"band's flag", "'band''s flag'"},
+                {"'blue'", "'''blue'''"}
+        };
+        DefaultNamespace namespace = new DefaultNamespace();
+        ParserImpl parser = new ParserImpl(namespace);
+        TermDecompiler decompiler = new TermDecompiler();
+
+        for (String[] name : names) {
+            Symbol symbol = SymbolFactory.createConstant(name[0], 3.0);
+            namespace.registerSymbol(symbol);
+            String expression = decompiler.decompile(new Term.Ref(symbol));
+
+            assertEquals(name[0], name[1], expression);
+            assertSame(name[0], symbol, ((Term.Ref) parser.parse(expression)).getSymbol());
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void preservesEscapedReferencesInsideVectorExpressions() throws ParseException {
+        DefaultNamespace namespace = new DefaultNamespace();
+        namespace.registerSymbol(SymbolFactory.createConstant("blue band", 2.0));
+        namespace.registerSymbol(SymbolFactory.createConstant("'red'", 3.0));
+        ParserImpl parser = new ParserImpl(namespace);
+        Term original = parser.parse("['blue band', '''red'''] * 2");
+
+        String expression = new TermDecompiler().decompile(original);
+        Term.VectorTerm restored = (Term.VectorTerm) parser.parse(expression);
+
+        assertEquals("['blue band' * 2, '''red''' * 2]", expression);
+        assertEquals(4.0, restored.getComponents().get(0).evalD(null), 0.0);
+        assertEquals(6.0, restored.getComponents().get(1).evalD(null), 0.0);
+    }
+
+    @Test
     public void testConst() throws Exception {
         assertEquals("0", decompile("0"));
         assertEquals("1", decompile("1"));
@@ -199,6 +246,29 @@ public class TermDecompilerTest {
 
         assertEquals("C && (B >= 4 || A == 2 * B) ? (x - 1) / (x + 2) : pow(2, -x - (A - 1))",
                      decompile("C&&(B>=4||A==2*B)?(x-1)/(x+2):pow(2, -x-(A-1))"));
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void preservesFloatingPointGrouping() throws ParseException {
+        for (String expression : new String[]{"1.0e16 + (-1.0e16 + 1.0)", "1.0e308 * (1.0e-308 * 1.0e-308)"}) {
+            Term original = parser.parse(expression);
+            Term restored = parser.parse(new TermDecompiler().decompile(original));
+            assertEquals(expression, original.evalD(null), restored.evalD(null), 0.0);
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void preservesGroupingWithIntegerDivisionAndNestedComparisons() throws ParseException {
+        Term integer = parser.parse("3 * (5 / 2)");
+        assertEquals(6, integer.evalI(null));
+        assertEquals(6, parser.parse(new TermDecompiler().decompile(integer)).evalI(null));
+
+        ParserImpl relaxedParser = new ParserImpl(false);
+        Term comparison = relaxedParser.parse("1 < (2 < 3)");
+        Term restored = relaxedParser.parse(new TermDecompiler().decompile(comparison));
+        assertEquals(comparison.evalB(null), restored.evalB(null));
     }
 
     private ParserImpl parser;

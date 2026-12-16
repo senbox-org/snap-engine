@@ -135,6 +135,8 @@ public final class Tokenizer {
      */
     private int pos;
 
+    private int tokenStart;
+
     /**
      * The current line number within the text source.
      */
@@ -208,6 +210,14 @@ public final class Tokenizer {
         return token.toString();
     }
 
+    int getTokenStart() {
+        return tokenStart;
+    }
+
+    int getTokenEnd() {
+        return pos;
+    }
+
     /**
      * Pushes back the token read by the last <code>next()</code> call, so
      * that it is returned again by a following <code>next()</code> call.
@@ -235,6 +245,8 @@ public final class Tokenizer {
         token.setLength(0);
 
         eatWhite();
+
+        tokenStart = pos;
 
         if (isEos()) {
             type = TT_EOS;

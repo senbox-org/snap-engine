@@ -31,7 +31,9 @@ public interface TermVisitor<T> {
 
     T visit(Term.ConstS term);
 
-    T visit(Term.ConstV term);
+    default T visit(Term.VectorTerm term) {
+        throw new UnsupportedOperationException("Vector terms are not supported by this visitor");
+    }
 
     T visit(Term.Ref term);
 

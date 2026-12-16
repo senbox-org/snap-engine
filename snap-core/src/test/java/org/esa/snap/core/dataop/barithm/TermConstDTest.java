@@ -1,5 +1,7 @@
 package org.esa.snap.core.dataop.barithm;
 
+import com.bc.ceres.annotation.STTM;
+import org.esa.snap.core.jexp.EvalException;
 import org.esa.snap.core.jexp.Term;
 import org.junit.Test;
 
@@ -10,6 +12,7 @@ import static org.junit.Assert.*;
 public class TermConstDTest {
 
     @Test
+    @STTM("SNAP-4335")
     public void testConstructionAndGetter() {
         Term.ConstD constD = new Term.ConstD(107.442);
 
@@ -21,11 +24,12 @@ public class TermConstDTest {
         assertEquals(107, constD.evalI(null));
         assertEquals(107.442, constD.evalD(null), 1e-8);
         assertEquals("107.442", constD.evalS(null));
-        assertArrayEquals(new String[]{"107.442"}, constD.evalV(null));
+        assertThrows(EvalException.class, () -> constD.evalV(null));
     }
 
     @SuppressWarnings("DataFlowIssue")
     @Test
+    @STTM("SNAP-4335")
     public void testLookup() {
         Term.ConstD lookup = Term.ConstD.lookup(Double.NaN);
         assertEquals("NaN", lookup.toString());

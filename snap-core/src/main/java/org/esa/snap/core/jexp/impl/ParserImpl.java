@@ -22,6 +22,15 @@ import org.esa.snap.core.jexp.Parser;
 import org.esa.snap.core.jexp.Symbol;
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.WritableNamespace;
+import org.esa.snap.core.jexp.VectorSymbol;
+import org.esa.snap.core.jexp.Term.VectorTerm;
+
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
 
 
 /**
@@ -128,15 +137,69 @@ public final class ParserImpl implements Parser {
         if (code == null) {
             throw new IllegalArgumentException("code is null");
         }
-        Namespace defaultNamespace = this.defaultNamespace;
+
         if (namespace != null && namespace != defaultNamespace) {
-            this.defaultNamespace = new NamespaceImpl(namespace);
+            return new ParserImpl(new NamespaceImpl(namespace), typeChecking).parse(code);
         }
+
+        List<String> expressions = new VectorExpressionExpander(code, defaultNamespace).expand();
+
+        if (expressions.isEmpty()) {
+            return parseScalar(code);
+        }
+
+        Term[] components = new Term[expressions.size()];
+        for (int i = 0; i < components.length; i++) {
+            ParserImpl scalarParser = new ParserImpl(new NamespaceImpl(defaultNamespace), typeChecking);
+            Term component;
+            try {
+                component = scalarParser.parseScalar(expressions.get(i));
+            } catch (ParseException e) {
+                ParseException failure = new ParseException(e.getLine(), e.getColumn(), "Vector component " + (i + 1) + " (expanded expression): " + e.getMessage());
+                failure.initCause(e);
+                throw failure;
+            }
+
+            if (component.isV()) {
+                throw new ParseException("Nested vector results are not supported");
+            }
+            if (containsAssignment(component)) {
+                throw new ParseException("Assignments in vector expressions are not supported");
+            }
+            components[i] = component;
+        }
+        return new VectorTerm(components);
+    }
+
+    private Term parseScalar(String code) throws ParseException {
         tokenizer = new Tokenizer(code);
-        Term term = parseImpl();
-        tokenizer = null;
-        this.defaultNamespace = defaultNamespace;
-        return term;
+        try {
+            return parseImpl();
+        } finally {
+            tokenizer = null;
+        }
+    }
+
+    private static boolean containsAssignment(Term term) {
+        Set<Term> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<Term> pending = new ArrayDeque<>();
+        pending.push(term);
+
+        while (!pending.isEmpty()) {
+            Term current = pending.pop();
+            if (!visited.add(current)) {
+                continue;
+            }
+
+            if (current instanceof Term.Assign) {
+                return true;
+            }
+
+            for (Term child : current.getChildren()) {
+                pending.push(child);
+            }
+        }
+        return false;
     }
 
     /**
@@ -736,6 +799,10 @@ public final class ParserImpl implements Parser {
      * @throws ParseException if a parse error occurs
      */
     private Term parseVar(Term[] args) throws ParseException {
+        // TODO DO WE NEED THIS???
+        if (args.length == 0) {
+            reportError("Wrong number of arguments: var(<name>, <val> [, <min>, <max> [, <step>]])");
+        }
 
         String varName = null;
         Object varVal = null;
@@ -746,6 +813,9 @@ public final class ParserImpl implements Parser {
         Term arg0 = args[0];
         if (arg0 instanceof Term.ConstS) {
             varName = ((Term.ConstS) arg0).getValue();
+            if (defaultNamespace.resolveSymbol(varName) instanceof VectorSymbol) {
+                reportError("Ambiguous name '" + varName + "': both scalar and vector exist.");
+            }
         } else {
             reportError("<name> must be a string constant: var(<name>, <value> [, <min>, <max> [, <step>]])");
         }

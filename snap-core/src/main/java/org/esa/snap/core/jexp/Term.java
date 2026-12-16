@@ -16,8 +16,11 @@
 
 package org.esa.snap.core.jexp;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.StringJoiner;
 
-import org.esa.snap.core.util.StringUtils;
 
 /**
  * The abstract <code>Term</code> class is an in-memory representation of an
@@ -111,14 +114,15 @@ public abstract class Term {
     public abstract double evalD(EvalEnv env);
 
     /**
-     * Evaluates this term to a <code>String[]</code> value.
+     * Returns the scalar component terms of a vector result.
+     * The component values are evaluated separately in the desired environment.
      *
-     * @param env the application dependant environment.
-     * @return a <code>String[]</code> value
-     * @throws EvalException if the evaluation fails
+     * @param env the application dependent environment
+     * @return the ordered component terms
+     * @throws EvalException if this term does not provide a vector result
      */
-    public String[] evalV(EvalEnv env) {
-        return new String[]{toString()};
+    public Term[] evalV(EvalEnv env) {
+        throw new EvalException("This term cannot be evaluated as a vector");
     }
 
     /**
@@ -199,6 +203,13 @@ public abstract class Term {
      */
     public final boolean isS() {
         return getRetType() == TYPE_S;
+    }
+
+    /**
+     * Returns whether this term represents a vector result.
+     */
+    public final boolean isV() {
+        return getRetType() == TYPE_V;
     }
 
     /**
@@ -419,12 +430,6 @@ public abstract class Term {
         }
 
         @Override
-        public String[] evalV(EvalEnv env) {
-            // @todo 1 tb/tb test this! 2026-12-08
-            return new String[]{toS(value)};
-        }
-
-        @Override
         public String toString() {
             return toS();
         }
@@ -491,11 +496,6 @@ public abstract class Term {
         @Override
         protected String toS() {
             return toS(value);
-        }
-
-        @Override
-        public String[] evalV(EvalEnv env) {
-            return new String[]{toS(value)};
         }
 
         @Override
@@ -584,11 +584,6 @@ public abstract class Term {
             return String.valueOf(value);
         }
         @Override
-        public String[] evalV(EvalEnv env) {
-            return new String[]{toS(value)};
-        }
-
-        @Override
         public <T> T accept(TermVisitor<T> visitor) {
             return visitor.visit(this);
         }
@@ -652,11 +647,6 @@ public abstract class Term {
         }
 
         @Override
-        public String[] evalV(EvalEnv env) {
-            return new String[]{value};
-        }
-
-        @Override
         public String toString() {
             return "\"" + value + "\"";
         }
@@ -669,15 +659,30 @@ public abstract class Term {
 
     /////////////////////////////////////////////////////////////////////////
 
-    public static class ConstV extends Const {
-        private final String[] values;
 
-        public ConstV(String[] values) {
-            this.values = values;
+    /**
+     * An ordered, non-empty vector of scalar expression terms.
+     */
+    public static class VectorTerm extends Term {
+
+        private final Term[] components;
+
+        public VectorTerm(Term... components) {
+            Objects.requireNonNull(components, "components");
+            if (components.length == 0) {
+                throw new IllegalArgumentException("A vector must contain at least one component");
+            }
+            for (Term component : components) {
+                Objects.requireNonNull(component, "component");
+                if (component.isV()) {
+                    throw new IllegalArgumentException("Nested vectors are not supported");
+                }
+            }
+            this.components = components;
         }
 
-        public String[] getValues() {
-            return values;
+        public List<Term> getComponents() {
+            return Arrays.asList(components);
         }
 
         @Override
@@ -686,38 +691,63 @@ public abstract class Term {
         }
 
         @Override
-        protected boolean toB() {
-            throw new EvalException("Cannot convert to boolean.");
+        public boolean evalB(EvalEnv env) {
+            throw new EvalException("A vector cannot be evaluated as a scalar boolean");
         }
 
         @Override
-        protected int toI() {
-            throw new EvalException("Cannot convert to integer.");
+        public int evalI(EvalEnv env) {
+            throw new EvalException("A vector cannot be evaluated as a scalar integer");
         }
 
         @Override
-        protected double toD() {
-            throw new EvalException("Cannot convert to double.");
+        public double evalD(EvalEnv env) {
+            throw new EvalException("A vector cannot be evaluated as a scalar number");
+        }
+
+        /** Returns the component array; {@code env} is not used. */
+        @Override
+        public Term[] evalV(EvalEnv env) {
+            return components;
         }
 
         @Override
-        protected String toS() {
-            return toString();
+        public Term[] getChildren() {
+            return components.clone();
         }
 
         @Override
-        public String[] evalV(EvalEnv env) {
-            return values;
+        public boolean isConst() {
+            for (Term component : components) {
+                if (!component.isConst()) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         @Override
-        public String toString() {
-            return StringUtils.join(values, ",");
+        public int compare(Term other) {
+            return toString().compareTo(other.toString());
+        }
+
+        @Override
+        public int pre() {
+            return 0;
         }
 
         @Override
         public <T> T accept(TermVisitor<T> visitor) {
             return visitor.visit(this);
+        }
+
+        @Override
+        public String toString() {
+            StringJoiner result = new StringJoiner(", ", "[", "]");
+            for (Term component : components) {
+                result.add(component.toString());
+            }
+            return result.toString();
         }
     }
 
@@ -763,14 +793,13 @@ public abstract class Term {
         }
 
         @Override
-        public String evalS(EvalEnv env) {
-            return symbol.evalS(env);
+        public Term[] evalV(final EvalEnv env) {
+            return symbol.evalV(env);
         }
 
         @Override
-        public String[] evalV(EvalEnv env) {
-            // @todo 1 tb/tb test this! 2026-12-08
-            return new String[]{symbol.evalS(env)};
+        public String evalS(EvalEnv env) {
+            return symbol.evalS(env);
         }
 
         @Override
