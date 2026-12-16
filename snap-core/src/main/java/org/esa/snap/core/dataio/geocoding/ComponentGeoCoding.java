@@ -291,6 +291,7 @@ public class ComponentGeoCoding extends AbstractGeoCoding {
     public void initialize() {
         PixelPos[] poleLocations = new PixelPos[0];
 
+        final boolean containsInvalidGeoPos = RasterUtils.containsInvalidGeoPos(geoRaster.getLongitudes(), geoRaster.getLatitudes(), geoRaster.getRasterWidth());
         if (geoChecks != GeoChecks.NONE) {
             isCrossingAntiMeridian = RasterUtils.containsAntiMeridian(geoRaster.getLongitudes(), geoRaster.getRasterWidth());
             if (isCrossingAntiMeridian && geoChecks == GeoChecks.POLES) {
@@ -299,7 +300,9 @@ public class ComponentGeoCoding extends AbstractGeoCoding {
         }
 
         if (forwardCoding != null) {
-            forwardCoding.initialize(geoRaster, isCrossingAntiMeridian, poleLocations);
+            // @todo 1 tb/tb temporarily set crossingAntiMeridian if fill values have been detected. tb 2026-12-07
+            // see mail from PML and https://brockmannconsult.sharepoint.com/:u:/s/snap/IQAzCwh6OvA-RZsAyv6-0pt_AS78-QVn3mbRpCZunQSJaGI?e=LawFXJ
+            forwardCoding.initialize(geoRaster, isCrossingAntiMeridian || containsInvalidGeoPos, poleLocations);
         }
         if (inverseCoding != null) {
             inverseCoding.initialize(geoRaster, isCrossingAntiMeridian, poleLocations);
