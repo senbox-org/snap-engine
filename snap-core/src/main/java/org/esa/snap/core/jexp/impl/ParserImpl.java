@@ -799,7 +799,6 @@ public final class ParserImpl implements Parser {
      * @throws ParseException if a parse error occurs
      */
     private Term parseVar(Term[] args) throws ParseException {
-        // TODO DO WE NEED THIS???
         if (args.length == 0) {
             reportError("Wrong number of arguments: var(<name>, <val> [, <min>, <max> [, <step>]])");
         }
