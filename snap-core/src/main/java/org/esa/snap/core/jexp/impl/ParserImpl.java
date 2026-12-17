@@ -138,37 +138,33 @@ public final class ParserImpl implements Parser {
             throw new IllegalArgumentException("code is null");
         }
 
-        if (namespace != null && namespace != defaultNamespace) {
-            return new ParserImpl(new NamespaceImpl(namespace), typeChecking).parse(code);
+        Namespace previousNamespace = defaultNamespace;
+        if (namespace != null && namespace != previousNamespace) {
+            defaultNamespace = new NamespaceImpl(namespace);
         }
 
-        List<String> expressions = new VectorExpressionExpander(code, defaultNamespace).expand();
+        try {
+            List<String> expressions = new VectorExpressionExpander(code, defaultNamespace).expand();
 
-        if (expressions.isEmpty()) {
-            return parseScalar(code);
+            if (expressions.isEmpty()) {
+                return parseScalar(code);
+            }
+
+            Term[] components = new Term[expressions.size()];
+            for (int i = 0; i < components.length; i++) {
+                try {
+                    components[i] = parseVectorComponent(expressions.get(i));
+                } catch (ParseException e) {
+                    ParseException failure = new ParseException(e.getLine(), e.getColumn(), "Vector component " + (i + 1) + " (expanded expression): " + e.getMessage());
+                    failure.initCause(e);
+                    throw failure;
+                }
+
+            }
+            return new VectorTerm(components);
+        } finally {
+            defaultNamespace = previousNamespace;
         }
-
-        Term[] components = new Term[expressions.size()];
-        for (int i = 0; i < components.length; i++) {
-            ParserImpl scalarParser = new ParserImpl(new NamespaceImpl(defaultNamespace), typeChecking);
-            Term component;
-            try {
-                component = scalarParser.parseScalar(expressions.get(i));
-            } catch (ParseException e) {
-                ParseException failure = new ParseException(e.getLine(), e.getColumn(), "Vector component " + (i + 1) + " (expanded expression): " + e.getMessage());
-                failure.initCause(e);
-                throw failure;
-            }
-
-            if (component.isV()) {
-                throw new ParseException("Nested vector results are not supported");
-            }
-            if (containsAssignment(component)) {
-                throw new ParseException("Assignments in vector expressions are not supported");
-            }
-            components[i] = component;
-        }
-        return new VectorTerm(components);
     }
 
     private Term parseScalar(String code) throws ParseException {
@@ -180,7 +176,12 @@ public final class ParserImpl implements Parser {
         }
     }
 
-    private static boolean containsAssignment(Term term) {
+    Term parseVectorComponent(String code) throws ParseException {
+        Term term = parseScalar(code);
+        if (term == null) {
+            throw new ParseException("A vector component must be a scalar expression");
+        }
+
         Set<Term> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         Deque<Term> pending = new ArrayDeque<>();
         pending.push(term);
@@ -191,15 +192,18 @@ public final class ParserImpl implements Parser {
                 continue;
             }
 
+            if (current.isV()) {
+                throw new ParseException("A vector component must be a scalar expression");
+            }
             if (current instanceof Term.Assign) {
-                return true;
+                throw new ParseException("Assignments in vector expressions are not supported");
             }
 
             for (Term child : current.getChildren()) {
                 pending.push(child);
             }
         }
-        return false;
+        return term;
     }
 
     /**

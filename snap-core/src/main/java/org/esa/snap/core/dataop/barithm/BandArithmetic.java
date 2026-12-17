@@ -30,14 +30,19 @@ import org.esa.snap.core.jexp.impl.DefaultNamespace;
 import org.esa.snap.core.jexp.impl.NamespaceImpl;
 import org.esa.snap.core.jexp.impl.ParserImpl;
 import org.esa.snap.core.jexp.impl.Tokenizer;
+import org.esa.snap.core.jexp.impl.VectorNodeSymbol;
 import org.esa.snap.core.util.Guardian;
 import org.esa.snap.core.util.StringUtils;
+import org.esa.snap.core.util.SystemUtils;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.logging.Level;
 
 /**
  * Provides band arithmetic utility methods.
@@ -158,9 +163,21 @@ public class BandArithmetic {
 
         WritableNamespace namespace = new NamespaceImpl(DEFAULT_NAMESPACE);
         ProductNamespaceExtenderImpl namespaceExtender = new ProductNamespaceExtenderImpl();
+        List<BandMathsVector> vectors = getSavedVectors();
+        Set<String> defaultProductSymbols = new HashSet<>();
+        List<String> productPrefixes = new ArrayList<>();
 
         // Register symbols for default product without name prefix
         namespaceExtender.extendNamespace(products[contextProductIndex], "", namespace);
+
+        if (!vectors.isEmpty()) {
+            for (Symbol symbol : namespace.getAllSymbols()) {
+                String name = symbol.getName();
+                if (namespace.resolveSymbol(name) == symbol && DEFAULT_NAMESPACE.resolveSymbol(name) != symbol) {
+                    defaultProductSymbols.add(name);
+                }
+            }
+        }
 
         // If the namespace comprises multiple products...
         if (products.length > 1) {
@@ -175,12 +192,43 @@ public class BandArithmetic {
             // ... register symbols using a name prefix
             for (Product product : products) {
                 for (ProductNamespacePrefixProvider prefixProvider : prefixProviders) {
-                    namespaceExtender.extendNamespace(product, prefixProvider.getPrefix(product), namespace);
+                    String prefix = prefixProvider.getPrefix(product);
+                    namespaceExtender.extendNamespace(product, prefix, namespace);
+
+                    if (prefix != null && !prefix.isEmpty() && !productPrefixes.contains(prefix)) {
+                        productPrefixes.add(prefix);
+                    }
                 }
             }
         }
 
+        registerSavedVectors(namespace, vectors, "", productPrefixes, defaultProductSymbols);
+        for (String prefix : productPrefixes) {
+            registerSavedVectors(namespace, vectors, prefix, productPrefixes, defaultProductSymbols);
+        }
+
         return namespace;
+    }
+
+    private static List<BandMathsVector> getSavedVectors() {
+        try {
+            return BandMathsVectorManager.getInstance().getAll();
+        } catch (IOException e) {
+            SystemUtils.LOG.log(Level.WARNING, "Could not load saved band maths vectors", e);
+            return Collections.emptyList();
+        }
+    }
+
+    private static void registerSavedVectors(WritableNamespace namespace, List<BandMathsVector> vectors, String prefix, List<String> productPrefixes, Set<String> defaultProductSymbols) {
+        for (BandMathsVector vector : vectors) {
+            String name = prefix + vector.getName();
+
+            if (namespace.resolveSymbol(name) == null) {
+                namespace.registerSymbol(new VectorNodeSymbol(name, vector.getComponents(), prefix, productPrefixes, defaultProductSymbols));
+            } else {
+                SystemUtils.LOG.warning("Saved band maths vector '" + name + "' conflicts with an existing symbol");
+            }
+        }
     }
 
     /**

@@ -1,7 +1,6 @@
 package org.esa.snap.core.jexp.impl;
 
 import com.bc.ceres.annotation.STTM;
-import org.esa.snap.core.dataop.barithm.VectorNodeSymbol;
 import org.esa.snap.core.jexp.ParseException;
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.Namespace;
@@ -37,6 +36,17 @@ public class VectorLiteralParserTest {
 
     @Test
     @STTM("SNAP-4335")
+    public void vectorComponentsUseTheParserNamespace() throws ParseException {
+        ParserImpl parser = new ParserImpl();
+        VectorTerm vector = (VectorTerm) parser.parse("[var(\"x\", 1), x]");
+
+        assertEquals(1, vector.getComponents().get(0).evalI(null));
+        assertEquals(1, vector.getComponents().get(1).evalI(null));
+        assertEquals(1, parser.parse("x").evalI(null));
+    }
+
+    @Test
+    @STTM("SNAP-4335")
     public void rejectsEmptyNestedAndMalformedLiterals() {
         for (String expression : new String[]{"[]", "[1,]", "[,1]", "[[1], 2]", "[1, 2", "[1, 2)", "[var()]"}) {
             assertThrows(expression, ParseException.class, () -> new ParserImpl().parse(expression));
@@ -61,10 +71,6 @@ public class VectorLiteralParserTest {
         names[0] = "'blue band'";
         assertEquals(2.0, ((VectorTerm) new ParserImpl(namespace).parse("v")).getComponents().get(0).evalD(null), 0.0);
         assertEquals(1.0, vector.getComponents().get(0).evalD(null), 0.0);
-
-        vectorSymbol.getComponentNames().set(0, "B1");
-        assertEquals("B1", names[0]);
-        assertThrows(UnsupportedOperationException.class, () -> vectorSymbol.getComponentNames().add("B1"));
 
         names[0] = "missing";
         assertThrows(ParseException.class, () -> new ParserImpl(namespace).parse("v"));
@@ -99,12 +105,34 @@ public class VectorLiteralParserTest {
 
     @Test
     @STTM("SNAP-4335")
+    public void manuallyRegisteredVectorResolvesExpressionsThroughParserAndEvalV() throws ParseException {
+        DefaultNamespace namespace = new DefaultNamespace();
+        namespace.registerSymbol(SymbolFactory.createConstant("B1", 4.0));
+        namespace.registerSymbol(SymbolFactory.createConstant("B2", 9.0));
+        VectorNodeSymbol symbol = new VectorNodeSymbol("v", new String[]{"B1 + B2", "sqrt(B2)", "2.5"});
+        namespace.registerSymbol(symbol);
+
+        Term[] direct = new Term.Ref(symbol).evalV((VectorEvalEnv) () -> namespace);
+        Term[] parsed = new ParserImpl(namespace).parse("v").evalV(null);
+
+        double[] expected = {13.0, 3.0, 2.5};
+        assertEquals(expected.length, direct.length);
+        assertEquals(expected.length, parsed.length);
+
+        for (int i = 0; i < expected.length; i++) {
+            assertEquals(expected[i], direct[i].evalD(null), 0.0);
+            assertEquals(expected[i], parsed[i].evalD(null), 0.0);
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4335")
     public void directVectorEvaluationRejectsInvalidAndVectorValuedComponents() {
         DefaultNamespace namespace = new DefaultNamespace();
         namespace.registerSymbol(new VectorNodeSymbol("nested", new String[]{"B1"}));
         VectorEvalEnv env = () -> namespace;
 
-        for (String name : new String[]{"missing", "B1 + B2", "nested"}) {
+        for (String name : new String[]{"missing", "B1 +", "nested"}) {
             VectorNodeSymbol symbol = new VectorNodeSymbol("v", new String[]{name});
             EvalException error = assertThrows(EvalException.class, () -> symbol.evalV(env));
             assertTrue(error.getCause() instanceof ParseException);
@@ -113,13 +141,15 @@ public class VectorLiteralParserTest {
 
     @Test
     @STTM("SNAP-4335")
-    public void rejectsUnresolvedAndNonReferenceNamedVectorComponents() {
+    public void acceptsExpressionsAndRejectsUnresolvedOrNestedComponents() throws ParseException {
         DefaultNamespace namespace = new DefaultNamespace();
         namespace.registerSymbol(new VectorNodeSymbol("missingVector", new String[]{"missing"}));
         namespace.registerSymbol(new VectorNodeSymbol("expressionVector", new String[]{"1 + 2"}));
         namespace.registerSymbol(new VectorNodeSymbol("nestedVector", new String[]{"missingVector"}));
 
-        for (String name : new String[]{"missingVector", "expressionVector", "nestedVector"}) {
+        assertEquals(3, new ParserImpl(namespace).parse("expressionVector").evalV(null)[0].evalI(null));
+
+        for (String name : new String[]{"missingVector", "nestedVector"}) {
             assertThrows(name, ParseException.class, () -> new ParserImpl(namespace).parse(name));
         }
 

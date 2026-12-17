@@ -20,6 +20,7 @@ import org.esa.snap.core.jexp.impl.ParserImpl;
 import org.esa.snap.core.jexp.impl.NamespaceImpl;
 import org.esa.snap.core.jexp.impl.SymbolFactory;
 import org.esa.snap.core.jexp.impl.TermDecompiler;
+import org.esa.snap.core.jexp.impl.VectorNodeSymbol;
 import org.junit.Test;
 import org.junit.Rule;
 import org.junit.rules.TemporaryFolder;

@@ -4,9 +4,9 @@ import java.util.List;
 
 
 /**
- * A named, ordered vector of scalar symbol references in the parser namespace.
+ * A named, ordered vector of scalar expressions in the parser namespace.
  */
 public interface VectorSymbol extends Symbol {
 
-    List<String> getComponentNames();
+    List<String> resolveComponentExpressions(Namespace namespace) throws ParseException;
 }

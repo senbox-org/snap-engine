@@ -46,7 +46,15 @@ final class VectorExpressionExpander {
             } else {
                 VectorSymbol symbol = vectorReference(type, tokens);
                 if (symbol != null) {
-                    components = components(symbol);
+                    components = symbol.resolveComponentExpressions(namespace);
+                    if (components == null || components.isEmpty()) {
+                        throw new ParseException("A vector must contain at least one component");
+                    }
+                    for (String component : components) {
+                        if (component == null || component.isBlank()) {
+                            throw new ParseException("A vector cannot contain an empty component");
+                        }
+                    }
                 }
             }
 
@@ -153,10 +161,5 @@ final class VectorExpressionExpander {
 
         Symbol symbol = namespace.resolveSymbol(name);
         return symbol instanceof VectorSymbol ? (VectorSymbol) symbol : null;
-    }
-
-    private List<String> components(VectorSymbol vector) throws ParseException {
-        VectorSymbolResolver.resolve(vector, namespace);
-        return vector.getComponentNames();
     }
 }
