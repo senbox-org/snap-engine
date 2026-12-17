@@ -17,6 +17,7 @@
 
 package eu.esa.snap.core.lib;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import java.io.*;
 import java.net.URL;
 import java.nio.ByteBuffer;
@@ -167,7 +168,7 @@ public class FileHelper {
         }
     }
 
-    private static boolean wasSymlink(ZipFile zipFile, ZipEntry zipEntry) {
+    private static boolean wasSymlink(ZipFile zipFile, ZipEntry zipEntry, Path destination, Path linkPath) {
         if (!zipEntry.isDirectory() && zipEntry.getSize() < 4096) {
             try (InputStream inputStream = zipFile.getInputStream(zipEntry)) {
                 try (InputStreamReader inputStreamReader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
@@ -175,15 +176,11 @@ public class FileHelper {
                         String fileContent = bufferedReader.readLine();
                         if(fileContent.replaceAll("[\\d\\w\\\\/.\\-+]*","").isEmpty()) {
                             Path target = Paths.get(fileContent);
-                            Path zipDir = Paths.get(zipFile.getName()).getParent();
-                            Path zipEntryPath = Paths.get(zipEntry.getName());
-                            Path zipEntryDir = zipEntryPath.getParent();
-                            Path zipEntryAbsolutePath = zipDir.resolve(zipEntryDir);
-                            String targetAbsolutePath = new File(zipEntryAbsolutePath.resolve(target).toString()).getCanonicalPath();
-                            Path linkPath = zipEntryAbsolutePath.resolve(zipEntryPath.getFileName());
-                            // make sure we compare two canonical paths
-                            if (targetAbsolutePath.startsWith(new File(zipDir.toString()).getCanonicalPath().toString())) {
-                                Files.createSymbolicLink(linkPath, target);
+                            Path root = destination.toAbsolutePath().normalize();
+                            Path resolved = linkPath.toAbsolutePath().getParent().resolve(target).normalize();
+                            if (!target.isAbsolute() && resolved.startsWith(root)) {
+                                ArchivePathValidator.resolve(root, root.relativize(resolved).toString());
+                                Files.createSymbolicLink(linkPath, linkPath.toAbsolutePath().getParent().relativize(resolved));
                                 return true;
                             }
                         }
@@ -211,15 +208,16 @@ public class FileHelper {
                 entry = entries.nextElement();
                 if (entry.isDirectory() && !keepFolderStructure)
                     continue;
-                Path filePath = destination.resolve(entry.getName());
-                Path strippedFilePath = destination.resolve(filePath.getFileName());
+                Path filePath = ArchivePathValidator.resolve(destination, entry.getName());
+                Path output = keepFolderStructure ? filePath
+                        : ArchivePathValidator.resolveChild(destination, filePath.getFileName().toString());
                 if (!Files.exists(filePath)) {
                     if (entry.isDirectory()) {
                         Files.createDirectories(filePath);
-                    } else if(!wasSymlink(zipFile, entry)){
+                    } else if(!wasSymlink(zipFile, entry, destination, output)){
                         try (InputStream inputStream = zipFile.getInputStream(entry)) {
                             try (BufferedOutputStream bos = new BufferedOutputStream(
-                                    new FileOutputStream(keepFolderStructure ? filePath.toFile() : strippedFilePath.toFile()))) {
+                                    new FileOutputStream(output.toFile()))) {
                                 buffer = new byte[4096];
                                 int read;
                                 while ((read = inputStream.read(buffer)) > 0) {

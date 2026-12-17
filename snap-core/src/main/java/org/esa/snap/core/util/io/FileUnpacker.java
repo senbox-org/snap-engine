@@ -15,6 +15,7 @@
  */
 package org.esa.snap.core.util.io;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import javax.swing.ProgressMonitor;
 import java.awt.Component;
 import java.io.BufferedInputStream;
@@ -95,7 +96,7 @@ public class FileUnpacker {
             }
 
             final String zipName = zipEntry.getName().replace('/', File.separatorChar);
-            final File outputFile = new File(targetDir, zipName);
+            final File outputFile = ArchivePathValidator.resolve(targetDir.toPath(), zipName).toFile();
             if (zipEntry.isDirectory()) {
                 ensureExistingDir(outputFile, createdDirList);
             } else {
