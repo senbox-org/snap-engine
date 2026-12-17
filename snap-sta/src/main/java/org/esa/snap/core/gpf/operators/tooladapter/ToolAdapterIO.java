@@ -15,6 +15,7 @@
  */
 package org.esa.snap.core.gpf.operators.tooladapter;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import com.bc.ceres.core.ProgressMonitor;
 import org.esa.snap.core.dataio.ProductIOPlugInManager;
 import org.esa.snap.core.dataio.ProductReaderPlugIn;
@@ -539,7 +540,7 @@ public class ToolAdapterIO {
             if (manifestEntries.containsKey(typeKey) && "STA".equals(manifestEntries.getValue(typeKey.toString()))) {
                 Enumeration<JarEntry> enumEntries = jar.entries();
                 if (unpackFolder == null) {
-                    unpackFolder = getAdaptersPath().resolve(jarFile.getName().replace(".jar", "")).toFile();
+                    unpackFolder = ArchivePathValidator.resolveChild(getAdaptersPath(), jarFile.getName().replace(".jar", "")).toFile();
                 }
                 if (!unpackFolder.exists())
                     if (!unpackFolder.mkdir()) {
@@ -547,7 +548,7 @@ public class ToolAdapterIO {
                     }
                 while (enumEntries.hasMoreElements()) {
                     JarEntry file = enumEntries.nextElement();
-                    File f = new File(unpackFolder, file.getName());
+                    File f = ArchivePathValidator.resolve(unpackFolder.toPath(), file.getName()).toFile();
                     if (file.isDirectory()) {
                         if (!f.mkdir()) {
                             logger.warning(String.format("Cannot create folder %s", f.getAbsolutePath()));
@@ -691,7 +692,7 @@ public class ToolAdapterIO {
             Enumeration<? extends ZipEntry> entries = zipFile.entries();
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
-                Path filePath = destination.resolve(fileNames.get(entry.getName()));
+                Path filePath = ArchivePathValidator.resolve(destination, fileNames.get(entry.getName()));
                 if (!Files.exists(filePath)) {
                     if (entry.isDirectory()) {
                         Files.createDirectories(filePath);
