@@ -16,6 +16,7 @@
 
 package com.bc.ceres.core;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import com.bc.ceres.util.CleanUpState;
 import com.bc.ceres.util.CleanerRegistry;
 import org.slf4j.Logger;
@@ -303,7 +304,7 @@ public abstract class VirtualDir {
                 resources.tempZipFileDir = VirtualDir.createUniqueTempDir();
             }
 
-            File tempFile = new File(resources.tempZipFileDir, zipEntry.getName());
+            File tempFile = ArchivePathValidator.resolve(resources.tempZipFileDir.toPath(), zipEntry.getName()).toFile();
             if (tempFile.exists()) {
                 return tempFile;
             }
@@ -515,7 +516,7 @@ public abstract class VirtualDir {
                 if (nioResourceState.tempZipFilePathStore == null) {
                     nioResourceState.tempZipFilePathStore = VirtualDir.createUniqueTempDir().toPath();
                 }
-                Path tempFilePath = nioResourceState.tempZipFilePathStore.resolve(path);
+                Path tempFilePath = ArchivePathValidator.resolve(nioResourceState.tempZipFilePathStore, path);
                 if (Files.notExists(tempFilePath)) {
                     if (Files.notExists(tempFilePath.getParent())) {
                         Files.createDirectories(tempFilePath.getParent());
