@@ -16,6 +16,7 @@
 
 package org.esa.snap.watermask.util;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import org.esa.snap.watermask.operator.WatermaskUtils;
 import org.geotools.coverage.grid.GridEnvelope2D;
 import org.geotools.data.DataStore;
@@ -246,7 +247,7 @@ class ShapeFileRasterizer {
     }
 
     private File readIntoTempFile(ZipFile zipFile, ZipEntry entry) throws IOException {
-        File file = new File(tempDir, entry.getName());
+        File file = ArchivePathValidator.resolveChild(new File(tempDir).toPath(), entry.getName()).toFile();
         final InputStream reader = zipFile.getInputStream(entry);
         final FileOutputStream writer = new FileOutputStream(file);
         try {
