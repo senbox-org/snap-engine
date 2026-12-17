@@ -232,6 +232,23 @@ public class TermDecompilerTest {
 
     @Test
     @STTM("SNAP-4335")
+    public void preservesVectorComparisonComponentsWhenParsedAgain() throws ParseException {
+        TermDecompiler decompiler = new TermDecompiler();
+
+        for (String expression : new String[]{"[1, 2] == 1", "[1, 2] != 1", "[1, 2] <= 1", "[1, 2] >= 1"}) {
+            Term.VectorTerm vector = (Term.VectorTerm) new ParserImpl().parse(expression);
+
+            for (Term component : vector.getComponents()) {
+                String scalarExpression = decompiler.decompile(component);
+                Term restored = new ParserImpl().parse(scalarExpression);
+
+                assertEquals(expression, component.evalB(null), restored.evalB(null));
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4335")
     public void preservesVariableDeclarationsAndTheirArguments() throws ParseException {
         String[] expressions = {
                 "var(\"scale\", 2.0, 0.0, 10.0, 0.5) * 3 + scale",

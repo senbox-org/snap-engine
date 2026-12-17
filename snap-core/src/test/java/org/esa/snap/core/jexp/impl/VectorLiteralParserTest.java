@@ -55,6 +55,16 @@ public class VectorLiteralParserTest {
 
     @Test
     @STTM("SNAP-4335")
+    public void rejectsUnclosedFunctionAndUnknownTokensInVectors() {
+        ParseException error = assertThrows(ParseException.class, () -> new ParserImpl().parse("[sqrt(4]"));
+
+        assertTrue(error.getMessage().contains("Unmatched '('"));
+        assertThrows(ParseException.class, () -> new ParserImpl().parse("[1, @]"));
+        assertThrows(ParseException.class, () -> new ParserImpl().parse("1 + @"));
+    }
+
+    @Test
+    @STTM("SNAP-4335")
     public void resolvesNamedVectorsInTheExistingNamespace() throws ParseException {
         DefaultNamespace namespace = new DefaultNamespace();
         namespace.registerSymbol(SymbolFactory.createConstant("B1", 1.0));

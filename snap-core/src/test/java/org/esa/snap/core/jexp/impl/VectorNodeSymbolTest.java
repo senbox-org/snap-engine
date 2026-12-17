@@ -31,6 +31,29 @@ public class VectorNodeSymbolTest {
 
     @Test
     @STTM("SNAP-4335")
+    public void vectorSymbolsCannotBeEvaluatedAsScalars() {
+        VectorNodeSymbol vector = new VectorNodeSymbol("v", new String[]{"1"});
+
+        assertFalse(vector.isConst());
+        assertThrows(EvalException.class, () -> vector.evalB(null));
+        assertThrows(EvalException.class, () -> vector.evalI(null));
+        assertThrows(EvalException.class, () -> vector.evalD(null));
+        assertThrows(EvalException.class, () -> vector.evalS(null));
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void rejectsAComponentMadeBlankAfterConstruction() {
+        String[] components = {"1"};
+        VectorNodeSymbol vector = new VectorNodeSymbol("v", components);
+        components[0] = " ";
+
+        EvalException error = assertThrows(EvalException.class, () -> vector.evalV((VectorEvalEnv) NamespaceImpl::new));
+        assertTrue(error.getCause() instanceof ParseException);
+    }
+
+    @Test
+    @STTM("SNAP-4335")
     public void resolvesScalarSymbolsInOrderIncludingEscapedAndRepeatedNames() {
         NamespaceImpl namespace = new NamespaceImpl();
         Symbol first = SymbolFactory.createConstant("B1", 1.5);

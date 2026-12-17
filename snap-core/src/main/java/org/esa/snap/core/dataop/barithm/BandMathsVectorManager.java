@@ -27,7 +27,6 @@ public final class BandMathsVectorManager {
 
 
     private static final String CONFIG_FILE_NAME = "user_band_maths_vectors.json";
-    private static final long FORMAT_VERSION = 1;
     private static BandMathsVectorManager instance;
 
     private final Path file;
@@ -117,7 +116,6 @@ public final class BandMathsVectorManager {
     @SuppressWarnings("unchecked")
     public synchronized void save() throws IOException {
         JSONObject root = new JSONObject();
-        root.put("version", FORMAT_VERSION);
         JSONArray definitions = new JSONArray();
 
         for (BandMathsVector vector : vectors.values()) {
@@ -161,10 +159,6 @@ public final class BandMathsVectorManager {
             }
 
             JSONObject root = (JSONObject) document;
-            if (!(root.get("version") instanceof Long) || ((Long) root.get("version")) != FORMAT_VERSION) {
-                throw new IOException("Unsupported or missing vector configuration version");
-            }
-
             if (!(root.get("vectors") instanceof JSONArray)) {
                 throw new IOException("Missing vector definitions");
             }

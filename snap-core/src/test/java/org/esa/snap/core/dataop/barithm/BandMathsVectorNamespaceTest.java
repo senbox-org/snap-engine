@@ -105,6 +105,27 @@ public class BandMathsVectorNamespaceTest {
 
     @Test
     @STTM("SNAP-4335")
+    public void savedComponentsCanReferenceExplicitProducts() throws Exception {
+        manager.add(new BandMathsVector("blue", List.of("$1.B1", "sqrt($2.B2)")));
+        manager.add(new BandMathsVector("missing", List.of("$1.missing")));
+        Product first = product("first", 4, 9);
+        Product second = product("second", 16, 25);
+        first.setRefNo(1);
+        second.setRefNo(2);
+        Product[] products = {first, second};
+
+        Term vector = BandArithmetic.parseExpression("$2.blue", products, 0);
+        assertValues(vector, 4, 5);
+        assertSame(first.getBand("B1"), BandArithmetic.getRefRasters(vector.evalV(null)[0])[0]);
+        assertSame(second.getBand("B2"), BandArithmetic.getRefRasters(vector.evalV(null)[1])[0]);
+        assertThrows(ParseException.class, () -> BandArithmetic.parseExpression("$2.missing", products, 0));
+
+        WritableNamespace namespace = BandArithmetic.createDefaultNamespace(products, 0);
+        assertThrows(EvalException.class, () -> namespace.resolveSymbol("$2.missing").evalV((VectorEvalEnv) () -> namespace));
+    }
+
+    @Test
+    @STTM("SNAP-4335")
     public void preservesScalarNameCollisionsAndFunctionCalls() throws Exception {
         manager.add(new BandMathsVector("B1", List.of("B2")));
         manager.add(new BandMathsVector("PI", List.of("B1")));
@@ -307,6 +328,18 @@ public class BandMathsVectorNamespaceTest {
         WritableNamespace namespace = BandArithmetic.createDefaultNamespace(products, 0, product -> product == first ? "$source.0." : "$source.1.");
 
         assertValues(new ParserImpl(namespace, false).parse("$source.1.blue"), 5);
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void duplicatePrefixProvidersResolveEachProduct() throws Exception {
+        manager.add(new BandMathsVector("blue", List.of("B1")));
+        Product first = product("first", 4, 9);
+        Product second = product("second", 16, 25);
+        ProductNamespacePrefixProvider prefix = product -> "$source." + product.getRefNo() + ".";
+
+        WritableNamespace namespace = BandArithmetic.createDefaultNamespace(new Product[]{first, second}, 0, prefix, prefix);
+        assertValues(new ParserImpl(namespace, false).parse("$source.1.blue + $source.2.blue"), 20);
     }
 
     @Test

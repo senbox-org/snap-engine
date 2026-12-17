@@ -87,6 +87,19 @@ public class VectorTermTest {
 
     @Test
     @STTM("SNAP-4335")
+    public void vectorTextAndComparisonRespectComponentOrder() {
+        VectorTerm first = new VectorTerm(new Term.ConstI(1), new Term.ConstI(2));
+        VectorTerm same = new VectorTerm(new Term.ConstI(1), new Term.ConstI(2));
+        VectorTerm reversed = new VectorTerm(new Term.ConstI(2), new Term.ConstI(1));
+
+        assertEquals("[1, 2]", first.toString());
+        assertEquals(0, first.compare(same));
+        assertTrue(first.compare(reversed) < 0);
+        assertTrue(reversed.compare(first) > 0);
+    }
+
+    @Test
+    @STTM("SNAP-4335")
     public void existingTermVisitorsCanRemainSourceCompatible() throws NoSuchMethodException {
         assertTrue(TermVisitor.class.getMethod("visit", VectorTerm.class).isDefault());
     }

@@ -5,6 +5,8 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.jexp.ParseException;
 import org.esa.snap.core.jexp.Term;
+import org.json.simple.JSONObject;
+import org.json.simple.parser.JSONParser;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -38,12 +40,16 @@ public class BandMathsVectorManagerTest {
 
     @Test
     @STTM("SNAP-4335")
-    public void savesAndReloadsOrderedExpressionsWithoutAProduct() throws IOException {
+    public void savesAndReloadsOrderedExpressionsWithoutAProduct() throws Exception {
         Path file = temporaryFolder.getRoot().toPath().resolve("config").resolve("vectors.json");
         BandMathsVectorManager manager = new BandMathsVectorManager(file);
         manager.add(new BandMathsVector("blau & grün", List.of("'blau band'", "sqrt(B2) + 1", "42.0", "var(\"x\", 1) + x")));
         manager.add(new BandMathsVector("unc", List.of("avg(U1, U2)", "U3 * U3")));
         manager.save();
+
+        JSONObject document = (JSONObject) new JSONParser().parse(Files.readString(file, StandardCharsets.UTF_8));
+        assertEquals(1, document.size());
+        assertTrue(document.containsKey("vectors"));
 
         BandMathsVectorManager reloaded = new BandMathsVectorManager(file);
 
@@ -113,14 +119,15 @@ public class BandMathsVectorManagerTest {
 
     @Test
     @STTM("SNAP-4335")
-    public void refusesMalformedOrUnsupportedFilesWithoutOverwritingThem() throws IOException {
+    public void refusesMalformedFilesWithoutOverwritingThem() throws IOException {
         Path file = temporaryFolder.getRoot().toPath().resolve("vectors.json");
-        for (String content : List.of("not json", "{}", "{\"version\":2,\"vectors\":[]}",
-                "{\"version\":1,\"vectors\":[null]}",
-                "{\"version\":1,\"vectors\":[{\"name\":null,\"components\":[\"B1\"]}]}",
-                "{\"version\":1,\"vectors\":[{\"name\":\"v\",\"components\":[]}]}",
-                "{\"version\":1,\"vectors\":[{\"name\":\"v\",\"components\":[3]}]}",
-                "{\"version\":1,\"vectors\":[{\"name\":\"v\",\"components\":[\"B1\"]},{\"name\":\"v\",\"components\":[\"B2\"]}]}")) {
+        for (String content : List.of("not json", "[]", "{}", "{\"vectors\":{}}",
+                "{\"vectors\":[null]}",
+                "{\"vectors\":[{\"name\":null,\"components\":[\"B1\"]}]}",
+                "{\"vectors\":[{\"name\":\"v\",\"components\":\"B1\"}]}",
+                "{\"vectors\":[{\"name\":\"v\",\"components\":[]}]}",
+                "{\"vectors\":[{\"name\":\"v\",\"components\":[3]}]}",
+                "{\"vectors\":[{\"name\":\"v\",\"components\":[\"B1\"]},{\"name\":\"v\",\"components\":[\"B2\"]}]}")) {
             Files.writeString(file, content, StandardCharsets.UTF_8);
 
             assertThrows(content, IOException.class, () -> new BandMathsVectorManager(file));
