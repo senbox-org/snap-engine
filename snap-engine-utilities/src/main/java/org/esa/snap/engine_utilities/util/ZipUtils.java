@@ -90,6 +90,8 @@ public class ZipUtils {
         final String lowerContains = contains.toLowerCase(Locale.ROOT);
         try {
             final File cachedFile = FileUtils.getCachedFile(file);
+            // closed on return: reader-plugin probes called this per qualification and left the zip locked (Windows)
+            // until GC
             try (ZipFile productZip = new ZipFile(cachedFile, ZipFile.OPEN_READ)) {
                 final Optional<? extends ZipEntry> result = productZip.stream()
                         .filter(ze -> !ze.isDirectory())
