@@ -1,5 +1,6 @@
 package org.esa.snap.engine_utilities.dataio;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import com.bc.ceres.core.VirtualDir;
 import com.bc.ceres.util.CleanUpState;
 import com.bc.ceres.util.CleanerRegistry;
@@ -24,6 +25,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
@@ -189,6 +191,7 @@ public class VirtualDirTgz extends VirtualDirEx {
                         entryName = longLink;
                         longLink = null;
                     }
+                    ArchivePathValidator.checkName(entryName);
                     if (entry.isDirectory()) {
                         File directory = new File(state.extractDir, entryName);
                         ensureDirectory(directory, state.extractDir);
@@ -211,7 +214,7 @@ public class VirtualDirTgz extends VirtualDirEx {
                     }
 
                     final File ensuredDirectory = ensureDirectory(targetDir, state.extractDir);
-                    final File targetFile = new File(ensuredDirectory, fileNameFromPath);
+                    final File targetFile = ArchivePathValidator.resolveChild(ensuredDirectory.toPath(), fileNameFromPath).toFile();
                     if (!entryIsLink && targetFile.isFile()) {
                         continue;
                     }
@@ -264,21 +267,21 @@ public class VirtualDirTgz extends VirtualDirEx {
     }
 
     private File ensureDirectory(File targetDir, File extractDir) throws IOException {
-        if (!targetDir.isDirectory()) {
-            if (!targetDir.mkdirs()) {
-                // if this fails, we try to correct eventually present invalid characters in the path or
-                // shorten the path if it is too long for windows.
-                final File ensuredTargetDir = ensureCorrectPathSegments(targetDir, extractDir);
-                if (!ensuredTargetDir.isDirectory()) {
-                    if (!ensuredTargetDir.mkdirs()) {
-                        throw new IOException("unable to create directory: " + ensuredTargetDir.getAbsolutePath());
-                    }
-                }
-                return ensuredTargetDir;
+        Path root = extractDir.toPath().toAbsolutePath();
+        try {
+            ArchivePathValidator.resolve(root, root.relativize(targetDir.toPath().toAbsolutePath()).toString());
+            if (targetDir.isDirectory() || targetDir.mkdirs()) {
+                return targetDir;
             }
+        } catch (InvalidPathException e) {
+            // Use the existing Windows name correction below.
         }
-
-        return targetDir;
+        final File ensuredTargetDir = ensureCorrectPathSegments(targetDir, extractDir);
+        ArchivePathValidator.resolve(root, root.relativize(ensuredTargetDir.toPath()).toString());
+        if (!ensuredTargetDir.isDirectory() && !ensuredTargetDir.mkdirs()) {
+            throw new IOException("unable to create directory: " + ensuredTargetDir.getAbsolutePath());
+        }
+        return ensuredTargetDir;
     }
 
     static File ensureCorrectPathSegments(File targetDir, File extractDir) {

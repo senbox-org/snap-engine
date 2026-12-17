@@ -1,5 +1,6 @@
 package org.esa.snap.engine_utilities.commons;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import com.bc.ceres.core.VirtualDir;
 import com.bc.ceres.util.CleanUpState;
 import com.bc.ceres.util.CleanerRegistry;
@@ -69,7 +70,7 @@ public abstract class AbstractVirtualPath extends VirtualDir {
             if (state.localTempDir == null) {
                 state.localTempDir = VirtualDir.createUniqueTempDir();
             }
-            Path localFilePath = state.localTempDir.toPath().resolve(childRelativePath);
+            Path localFilePath = ArchivePathValidator.resolveChild(state.localTempDir.toPath(), childRelativePath);
             if (FileHelper.canCopyOrReplaceFile(entryPath, localFilePath)) {
                 Path parentFolder = localFilePath.getParent();
 

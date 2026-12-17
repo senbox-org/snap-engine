@@ -15,6 +15,7 @@
  */
 package org.esa.snap.engine_utilities.util;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
 
@@ -150,15 +151,16 @@ public class ZipUtils {
                 entry = entries.nextElement();
                 if (entry.isDirectory() && !keepFolderStructure)
                     continue;
-                Path filePath = destination.resolve(entry.getName());
-                Path strippedFilePath = destination.resolve(filePath.getFileName());
+                Path filePath = ArchivePathValidator.resolve(destination, entry.getName());
+                Path output = keepFolderStructure ? filePath
+                        : ArchivePathValidator.resolveChild(destination, filePath.getFileName().toString());
                 if (!Files.exists(filePath)) {
                     if (entry.isDirectory()) {
                         Files.createDirectories(filePath);
                     } else {
                         try (InputStream inputStream = zipFile.getInputStream(entry)) {
                             try (BufferedOutputStream bos = new BufferedOutputStream(
-                                    new FileOutputStream(keepFolderStructure ? filePath.toFile() : strippedFilePath.toFile()))) {
+                                    new FileOutputStream(output.toFile()))) {
                                 buffer = new byte[4096];
                                 int read;
                                 while ((read = inputStream.read(buffer)) > 0) {
