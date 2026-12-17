@@ -18,6 +18,7 @@ import java.util.Locale;
 public class CommonReaders {
 
     private static final String COSMO_GDAL = "CosmoSkymedGDAL";
+    private static final String SENTINEL1_COG = "SENTINEL-1 COG";
 
     private static ProductReaderPlugIn getReaderPlugIn(final String format) {
         final ProductIOPlugInManager registry = ProductIOPlugInManager.getInstance();
@@ -125,6 +126,12 @@ public class CommonReaders {
                 if(filename.contains("_eta_")) {
                     return "SENTINEL-1 ETAD";
                 }
+                if (isSentinel1COG(filename)) {
+                    // COG products belong to the GDAL-based reader: their tiffs can be ZSTD compressed, which the
+                    // SENTINEL-1 reader cannot decode, and its plug-in declines them. Without that reader no format
+                    // is named and the caller's search over all readers decides, as for an unzipped COG product.
+                    return isRegistered(SENTINEL1_COG) ? SENTINEL1_COG : null;
+                }
                 return "SENTINEL-1";
             } else if (filename.startsWith("rs2")) {
                 return "RADARSAT-2";
@@ -138,6 +145,11 @@ public class CommonReaders {
     /** CSG_..., CSK_... and the first-generation CSKS1_ ... CSKS4_ names */
     static boolean isCosmoSkyMed(final String lowerCaseName) {
         return lowerCaseName.startsWith("csk") || lowerCaseName.startsWith("csg_");
+    }
+
+    /** Sentinel-1 GRD products in cloud-optimised GeoTIFF, named ..._GRDH_..._COG.SAFE.zip */
+    static boolean isSentinel1COG(final String lowerCaseName) {
+        return lowerCaseName.contains("_grd") && lowerCaseName.contains("_cog");
     }
 
     /**
