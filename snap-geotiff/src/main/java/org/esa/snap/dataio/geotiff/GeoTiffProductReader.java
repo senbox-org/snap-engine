@@ -100,8 +100,9 @@ public class GeoTiffProductReader extends AbstractProductReader {
             Object productInput = super.getInput(); // invoke the 'getInput' method from the parent class
             ProductSubsetDef subsetDef = super.getSubsetDef(); // invoke the 'getSubsetDef' method from the parent class
 
-            Path productPath = getProductPath();
+            Path productPath = null;
             if (productInput instanceof String || productInput instanceof Path) {
+                productPath = getProductPath();
                 this.geoTiffImageReader = GeoTiffImageReader.buildGeoTiffImageReader(productPath);
             } else if (productInput instanceof InputStream) {
                 this.geoTiffImageReader = new GeoTiffImageReader((InputStream) productInput, null);
