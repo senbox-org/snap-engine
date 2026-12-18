@@ -1,5 +1,6 @@
 package org.esa.snap.core.dataio.geocoding;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.dataio.ProductSubsetDef;
 import org.esa.snap.core.dataio.geocoding.util.RasterUtils;
 import org.esa.snap.core.datamodel.Band;
@@ -214,8 +215,42 @@ public class ComponentGeoCodingTest {
 
         geoCoding.initialize();
 
-        verify(forwardCoding, times(1)).initialize(geoRaster, false, new PixelPos[0]);
+        verify(forwardCoding, times(1)).initialize(geoRaster, false, false, new PixelPos[0]);
         verify(inverseCoding, times(1)).initialize(geoRaster, false, new PixelPos[0]);
+        verifyNoMoreInteractions(forwardCoding);
+        verifyNoMoreInteractions(inverseCoding);
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testInitialize_invalidGeoPosAtBorder() {
+        final GeoRaster geoRaster = TestData.get_FlatEarth();
+        final int invalidIndex = 9 * geoRaster.getRasterWidth() + 9;
+        geoRaster.getLongitudes()[invalidIndex] = Double.NaN;
+        geoRaster.getLatitudes()[invalidIndex] = Double.NaN;
+        final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forwardCoding, inverseCoding);
+
+        geoCoding.initialize();
+
+        verify(forwardCoding, times(1)).initialize(geoRaster, false, true, new PixelPos[0]);
+        verify(inverseCoding, times(1)).initialize(geoRaster, false, new PixelPos[0]);
+        verifyNoMoreInteractions(forwardCoding);
+        verifyNoMoreInteractions(inverseCoding);
+    }
+
+    @Test
+    @STTM("SNAP-4406")
+    public void testInitialize_invalidGeoPosAtBorderAndAntiMeridian() {
+        final GeoRaster geoRaster = TestData.get_AMSUB();
+        final int invalidIndex = 5 * 31 + 30;
+        geoRaster.getLongitudes()[invalidIndex] = Double.NaN;
+        geoRaster.getLatitudes()[invalidIndex] = Double.NaN;
+        final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forwardCoding, inverseCoding, GeoChecks.ANTIMERIDIAN);
+
+        geoCoding.initialize();
+
+        verify(forwardCoding, times(1)).initialize(geoRaster, true, true, new PixelPos[0]);
+        verify(inverseCoding, times(1)).initialize(geoRaster, true, new PixelPos[0]);
         verifyNoMoreInteractions(forwardCoding);
         verifyNoMoreInteractions(inverseCoding);
     }
@@ -235,12 +270,11 @@ public class ComponentGeoCodingTest {
     @Test
     public void testInitialize_noChecks_noInverse() {
         final GeoRaster geoRaster =TestData.get_MER_RR();
-
         final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forwardCoding, null);
 
         geoCoding.initialize();
 
-        verify(forwardCoding, times(1)).initialize(geoRaster, false, new PixelPos[0]);
+        verify(forwardCoding, times(1)).initialize(geoRaster, false, false, new PixelPos[0]);
         verifyNoMoreInteractions(forwardCoding);
     }
 
@@ -251,7 +285,7 @@ public class ComponentGeoCodingTest {
 
         geoCoding.initialize();
 
-        verify(forwardCoding, times(1)).initialize(geoRaster, false, new PixelPos[0]);
+        verify(forwardCoding, times(1)).initialize(geoRaster, false, false, new PixelPos[0]);
         verify(inverseCoding, times(1)).initialize(geoRaster, false, new PixelPos[0]);
         verifyNoMoreInteractions(forwardCoding);
         verifyNoMoreInteractions(inverseCoding);
@@ -260,12 +294,11 @@ public class ComponentGeoCodingTest {
     @Test
     public void testInitialize_checks_anti_meridian_contained() {
         final GeoRaster geoRaster = new GeoRaster(AMSUB.AMSUB_ANTI_MERID_LON, AMSUB.AMSUB_ANTI_MERID_LAT, null, null, 31, 31, 16.0);
-
         final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forwardCoding, inverseCoding, GeoChecks.ANTIMERIDIAN);
 
         geoCoding.initialize();
 
-        verify(forwardCoding, times(1)).initialize(geoRaster, true, new PixelPos[0]);
+        verify(forwardCoding, times(1)).initialize(geoRaster, true, false, new PixelPos[0]);
         verify(inverseCoding, times(1)).initialize(geoRaster, true, new PixelPos[0]);
         verifyNoMoreInteractions(forwardCoding);
         verifyNoMoreInteractions(inverseCoding);
@@ -278,7 +311,7 @@ public class ComponentGeoCodingTest {
 
         geoCoding.initialize();
 
-        verify(forwardCoding, times(1)).initialize(geoRaster, false, new PixelPos[0]);
+        verify(forwardCoding, times(1)).initialize(geoRaster, false, false, new PixelPos[0]);
         verify(inverseCoding, times(1)).initialize(geoRaster, false, new PixelPos[0]);
         verifyNoMoreInteractions(forwardCoding);
         verifyNoMoreInteractions(inverseCoding);
@@ -287,13 +320,12 @@ public class ComponentGeoCodingTest {
     @Test
     public void testInitialize_checks_poles_anti_meridian() {
         final GeoRaster geoRaster = new GeoRaster(AMSUB.AMSUB_POLE_LON, AMSUB.AMSUB_POLE_LAT, null, null, 25, 25, 16.0);
-
         final ComponentGeoCoding geoCoding = new ComponentGeoCoding(geoRaster, forwardCoding, inverseCoding, GeoChecks.POLES);
 
         geoCoding.initialize();
 
         final PixelPos[] poleLocations = new PixelPos[]{new PixelPos(22.0, 8.0), new PixelPos(22.0, 9.0)};
-        verify(forwardCoding, times(1)).initialize(geoRaster, true, poleLocations);
+        verify(forwardCoding, times(1)).initialize(geoRaster, true, false, poleLocations);
         verify(inverseCoding, times(1)).initialize(geoRaster, true, poleLocations);
         verifyNoMoreInteractions(forwardCoding);
         verifyNoMoreInteractions(inverseCoding);
