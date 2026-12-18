@@ -31,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -162,17 +163,37 @@ public class VirtualDirTgzTest {
         }
     }
 
-    private static Path createTarFile(String prefix, String entryName, String content) throws IOException {
+    @Test
+    public void testEnsureUnpacked_sanitizesColonAndKeepsOriginalLookupName() throws Exception {
+        Path tarFile = createTarFile("virtual-dir-tgz-colon", "folder:with:colon/file:name.txt", "content");
+
+        try (VirtualDirTgz virtualDir = new VirtualDirTgz(tarFile)) {
+            Path extractedFile = virtualDir.getFile("folder:with:colon/file:name.txt");
+
+            assertTrue(Files.isRegularFile(extractedFile));
+            assertEquals("folder_with_colon", extractedFile.getParent().getFileName().toString());
+            assertEquals("file_name.txt", extractedFile.getFileName().toString());
+        } finally {
+            Files.deleteIfExists(tarFile);
+        }
+    }
+
+    private static Path createTarFile(String prefix, String... entryNamesAndContents) throws IOException {
+        if (entryNamesAndContents.length == 0 || entryNamesAndContents.length % 2 != 0) {
+            throw new IllegalArgumentException("Entries and contents must be provided in pairs");
+        }
         final Path tarFile = IOHelper.createTempFile(prefix, ".tar");
-        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
 
         try (OutputStream fileOut = Files.newOutputStream(tarFile);
              TarArchiveOutputStream tarOut = new TarArchiveOutputStream(fileOut)) {
-            TarArchiveEntry entry = new TarArchiveEntry(entryName);
-            entry.setSize(bytes.length);
-            tarOut.putArchiveEntry(entry);
-            tarOut.write(bytes);
-            tarOut.closeArchiveEntry();
+            for (int i = 0; i < entryNamesAndContents.length; i += 2) {
+                byte[] bytes = entryNamesAndContents[i + 1].getBytes(StandardCharsets.UTF_8);
+                TarArchiveEntry entry = new TarArchiveEntry(entryNamesAndContents[i]);
+                entry.setSize(bytes.length);
+                tarOut.putArchiveEntry(entry);
+                tarOut.write(bytes);
+                tarOut.closeArchiveEntry();
+            }
             tarOut.finish();
         }
 

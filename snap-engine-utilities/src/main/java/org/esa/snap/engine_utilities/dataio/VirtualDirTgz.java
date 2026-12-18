@@ -24,6 +24,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -101,13 +102,20 @@ public class VirtualDirTgz extends VirtualDirEx {
     @Override
     public Path getFile(String childRelativePath) throws IOException {
         ensureUnpacked(null);
-        Path file = state.extractDir.resolve(childRelativePath);
-        if (!(Files.isRegularFile(file) || Files.isDirectory(file))) {
-            final Path fileFromMapping = state.locationMap.get(childRelativePath);
-            if (fileFromMapping == null) {
-                throw new FileNotFoundException("The path '" + childRelativePath + "' does not exist in the folder '" + state.extractDir.toAbsolutePath() + "'.");
-            }
+        final Path fileFromMapping = state.locationMap.get(childRelativePath);
+        if (fileFromMapping != null) {
             return fileFromMapping;
+        }
+
+        final Path file;
+        try {
+            file = state.extractDir.resolve(childRelativePath);
+        } catch (InvalidPathException e) {
+            throw new FileNotFoundException("The path '" + childRelativePath + "' does not exist in the folder '" +
+                    state.extractDir.toAbsolutePath() + "'.");
+        }
+        if (!(Files.isRegularFile(file) || Files.isDirectory(file))) {
+            throw new FileNotFoundException("The path '" + childRelativePath + "' does not exist in the folder '" + state.extractDir.toAbsolutePath() + "'.");
         }
         return file;
     }
@@ -184,28 +192,16 @@ public class VirtualDirTgz extends VirtualDirEx {
                         longLink = null;
                     }
                     if (entry.isDirectory()) {
-                        Path directory = state.extractDir.resolve(entryName);
-                        ensureDirectory(directory, state.extractDir);
+                        Path directory = ensureDirectory(resolveArchivePath(entryName), state.extractDir);
+                        registerLocation(entryName, directory);
 
                         continue;
                     }
 
-                    final String fileNameFromPath = FileUtils.getFilenameFromPath(entryName);
-                    final int pathIndex = entryName.indexOf(fileNameFromPath);
-                    String tarPath = null;
-                    if (pathIndex > 0) {
-                        tarPath = entryName.substring(0, pathIndex - 1);
-                    }
-
-                    Path targetDir;
-                    if (tarPath == null) {
-                        targetDir = state.extractDir;
-                    } else {
-                        targetDir = state.extractDir.resolve(tarPath);
-                    }
-
-                    final Path ensuredDirectory = ensureDirectory(targetDir, state.extractDir);
-                    final Path targetFile = ensuredDirectory.resolve(fileNameFromPath);
+                    final Path archivePath = resolveArchivePath(entryName);
+                    final Path ensuredDirectory = ensureDirectory(archivePath.getParent(), state.extractDir);
+                    final Path targetFile = ensuredDirectory.resolve(archivePath.getFileName());
+                    registerLocation(entryName, targetFile);
                     if (!entryIsLink && Files.isRegularFile(targetFile)) {
                         continue;
                     }
@@ -213,8 +209,6 @@ public class VirtualDirTgz extends VirtualDirEx {
                     if (!entryIsLink && !IOHelper.createFile(targetFile)) {
                         throw new IOException("Unable to create file: " + targetFile.toAbsolutePath());
                     }
-
-                    state.locationMap.put(entryName, targetFile);
 
                     try (OutputStream fileOutputStream = Files.newOutputStream(targetFile);
                          BufferedOutputStream bufferedOutputStream = new BufferedOutputStream(fileOutputStream)) {
@@ -238,6 +232,56 @@ public class VirtualDirTgz extends VirtualDirEx {
                 }
             }
         }
+    }
+
+    private Path resolveArchivePath(String entryName) throws IOException {
+        if (entryName == null || entryName.isEmpty()) {
+            throw new IOException("Archive entry has no name");
+        }
+
+        final String normalizedEntryName = entryName.replace('\\', '/');
+        if (normalizedEntryName.startsWith("/") || normalizedEntryName.matches("^[A-Za-z]:.*")) {
+            throw new IOException("Archive entry has an absolute path: " + entryName);
+        }
+
+        final Path extractionRoot = state.extractDir.toAbsolutePath().normalize();
+        Path safePath = extractionRoot;
+        for (String name : normalizedEntryName.split("/", -1)) {
+            if (name.isEmpty() || ".".equals(name)) {
+                continue;
+            }
+            if ("..".equals(name)) {
+                throw new IOException("Archive entry escapes extraction directory: " + entryName);
+            }
+            final String safeName = StringUtils.createValidName(name, new char[]{'.', '-', '_'}, '_');
+            safePath = safePath.resolve(safeName);
+        }
+
+        if (!safePath.normalize().startsWith(extractionRoot)) {
+            throw new IOException("Archive entry escapes extraction directory: " + entryName);
+        }
+        return safePath;
+    }
+
+    private void registerLocation(String entryName, Path targetPath) throws IOException {
+        final Path normalizedTarget = targetPath.toAbsolutePath().normalize();
+        final Path existingLocation = state.locationMap.get(entryName);
+        if (existingLocation != null) {
+            throw new IOException("Archive entry '" + entryName +
+                    "' resolves to an already-used extracted path: " + normalizedTarget);
+        }
+        if (Files.isRegularFile(targetPath)) {
+            throw new IOException("Archive entry '" + entryName +
+                    "' resolves to an already-used extracted path: " + normalizedTarget);
+        }
+        for (var location : state.locationMap.entrySet()) {
+            if (!location.getKey().equals(entryName) &&
+                    location.getValue().toAbsolutePath().normalize().equals(normalizedTarget)) {
+                throw new IOException("Archive entries '" + location.getKey() + "' and '" + entryName +
+                        "' resolve to the same extracted path: " + normalizedTarget);
+            }
+        }
+        state.locationMap.put(entryName, targetPath);
     }
 
     private TarArchiveInputStream buildTarInputStream() throws IOException {
