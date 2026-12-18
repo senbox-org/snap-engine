@@ -4,12 +4,14 @@ import org.esa.snap.core.jexp.Function;
 import org.esa.snap.core.jexp.Symbol;
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.TermTransformer;
+import org.esa.snap.core.jexp.Term.VectorTerm;
 
 import static org.esa.snap.core.jexp.impl.TermFactory.*;
 
 /**
  * Computes the derivative of a term.
- * The result of this operation is always a term of type {@link Term#TYPE_D}.
+ * Scalar derivatives have type {@link Term#TYPE_D}; vector derivatives retain
+ * their shape and contain scalar double-valued derivatives.
  *
  * @author Norman Fomferra
  * @since SNAP 2
@@ -60,6 +62,15 @@ public class TermDerivator implements TermTransformer {
     @Override
     public Term visit(Term.ConstS term) {
         return c(0.0);
+    }
+
+    @Override
+    public Term visit(VectorTerm term) {
+        Term[] components = term.getChildren();
+        for (int i = 0; i < components.length; i++) {
+            components[i] = apply(components[i]);
+        }
+        return new VectorTerm(components);
     }
 
     @Override

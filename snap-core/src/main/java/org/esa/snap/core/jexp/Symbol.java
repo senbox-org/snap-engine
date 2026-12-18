@@ -75,6 +75,15 @@ public interface Symbol {
     String evalS(EvalEnv env) throws EvalException;
 
     /**
+     * Returns the ordered scalar terms of a vector symbol. Their values can be
+     * evaluated separately in the appropriate environment.
+     * @throws EvalException if this symbol cannot be evaluated as a vector
+     */
+    default Term[] evalV(EvalEnv env) throws EvalException {
+        throw new EvalException("This symbol cannot be evaluated as a vector");
+    }
+
+    /**
      * @return {@code true}, if this symbol has a constant value with respect to any {@link EvalEnv}, even {@code null}.
      */
     boolean isConst();

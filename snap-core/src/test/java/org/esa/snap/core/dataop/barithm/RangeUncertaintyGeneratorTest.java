@@ -1,5 +1,6 @@
 package org.esa.snap.core.dataop.barithm;
 
+import com.bc.ceres.annotation.STTM;
 import org.junit.Test;
 
 import static org.junit.Assert.*;
@@ -61,6 +62,13 @@ public class RangeUncertaintyGeneratorTest extends UncertaintyGeneratorTest {
         assertEquals("0.0", uncert("sin(B3)"));
         assertEquals("max(abs(sin(B1 - B1_unc) - sin(B1)), abs(sin(B1 + B1_unc) - sin(B1)))", uncert("sin(B1)"));
         assertEquals("max(abs(sqrt(B1 - B1_unc) - sqrt(B1)), abs(sqrt(B1 + B1_unc) - sqrt(B1)))", uncert("sqrt(B1)"));
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void computesUncertaintyForEachVectorComponent() throws Exception {
+        assertEquals("[B1_unc, B2_unc, 0.0]", uncert("[B1, B2, B3]"));
+        assertEquals("[B1_unc + B2_unc, 0.0]", uncert("[B1 + B2, B3]"));
     }
 
     protected UncertaintyGenerator createUncertaintyGenerator() {

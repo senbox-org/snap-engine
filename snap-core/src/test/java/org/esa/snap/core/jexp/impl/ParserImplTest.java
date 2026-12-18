@@ -89,6 +89,7 @@ public class ParserImplTest {
     }
 
     @Test
+    @STTM("SNAP-389")
     public void testSignedIntegerLiterals() throws ParseException {
         assertEquals(Integer.MAX_VALUE, parser.parse("+2147483647").evalI(env));
         assertEquals(Integer.MIN_VALUE, parser.parse("-2147483648").evalI(env));
@@ -97,6 +98,7 @@ public class ParserImplTest {
     }
 
     @Test
+    @STTM("SNAP-389")
     public void testOutOfRangeSignedIntegerLiterals() {
         assertOutOfRangeIntegerLiteral("+2147483648");
         assertOutOfRangeIntegerLiteral("-2147483649");

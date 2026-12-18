@@ -2,6 +2,7 @@ package org.esa.snap.core.jexp.impl;
 
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.TermTransformer;
+import org.esa.snap.core.jexp.Term.VectorTerm;
 
 import static org.esa.snap.core.jexp.Term.ConstD.*;
 
@@ -47,6 +48,11 @@ public class TermSimplifier implements TermTransformer {
     @Override
     public Term visit(Term.ConstS term) {
         return term;
+    }
+
+    @Override
+    public Term visit(VectorTerm term) {
+        return new VectorTerm(apply(term.getChildren()));
     }
 
     @Override

@@ -1,5 +1,8 @@
 package org.esa.snap.core.jexp;
 
+import org.esa.snap.core.jexp.Term.VectorTerm;
+
+
 /**
  * A basic implementation of a term transformer which recursively clones operation and function call terms. For all
  * other term types (constants, symbol references), it simply returns the source terms.
@@ -26,6 +29,15 @@ public abstract class AbstractTermTransformer implements TermTransformer {
     @Override
     public Term visit(Term.ConstS term) {
         return term;
+    }
+
+    @Override
+    public Term visit(VectorTerm term) {
+        Term[] components = term.getChildren();
+        for (int i = 0; i < components.length; i++) {
+            components[i] = apply(components[i]);
+        }
+        return new VectorTerm(components);
     }
 
     @Override
