@@ -21,20 +21,23 @@ import org.esa.snap.core.datamodel.PixelPos;
 import org.esa.snap.core.dataop.dem.BaseElevationModel;
 import org.esa.snap.core.dataop.dem.ElevationFile;
 import org.esa.snap.core.dataop.resamp.Resampling;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUnpacker;
 
 import java.io.File;
+import java.util.Locale;
 
 public final class AsterElevationModel extends BaseElevationModel {
 
     private static final ProductReaderPlugIn productReaderPlugIn = getReaderPlugIn("GeoTIFF");
+    private static final Object UNPACK_LOCK = new Object();
 
     public AsterElevationModel(final AsterElevationModelDescriptor descriptor, final Resampling resamplingMethod) {
         super(descriptor, resamplingMethod);
 
         unpackTileBundles();
 
-        setMaxCacheSize(6);
+        setMaxCacheSize(12);
     }
 
     @Override
@@ -65,21 +68,25 @@ public final class AsterElevationModel extends BaseElevationModel {
     }
 
     private void unpackTileBundles() {
-
-        final File parentFolder = descriptor.getDemInstallDir();
-        final File[] files = parentFolder.listFiles();
-        if(files == null)
-            return;
-        try {
+        synchronized (UNPACK_LOCK) {
+            final File parentFolder = descriptor.getDemInstallDir();
+            final File[] files = parentFolder.listFiles();
+            if (files == null) {
+                return;
+            }
             for (File f : files) {
-                final String name = f.getName().toLowerCase();
+                final String name = f.getName().toLowerCase(Locale.ROOT);
                 if ((name.startsWith("download_") || name.startsWith("tiles_")) && name.endsWith(".zip")) {
-                    FileUnpacker.unpackZip(f, parentFolder, null);
-                    f.delete();
+                    try {
+                        FileUnpacker.unpackZip(f, parentFolder, null);
+                        if (!f.delete()) {
+                            SystemUtils.LOG.warning("Unable to delete unpacked ASTER bundle " + f);
+                        }
+                    } catch (Exception e) {
+                        SystemUtils.LOG.warning("Failed to unpack ASTER bundle " + f + ": " + e.getMessage());
+                    }
                 }
             }
-        } catch (Exception e) {
-            e.printStackTrace();
         }
     }
 

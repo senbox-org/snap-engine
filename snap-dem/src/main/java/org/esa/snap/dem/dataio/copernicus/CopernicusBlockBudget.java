@@ -59,7 +59,11 @@ public final class CopernicusBlockBudget {
      */
     static CopernicusBlockBudget fromPreferences() {
         final long mb = Config.instance().preferences().getLong(MAX_CACHE_MB_KEY, 0L);
-        return new CopernicusBlockBudget(mb > 0 ? mb << 20 : defaultMaxBytes(Runtime.getRuntime().maxMemory()));
+        if (mb > 0) {
+            final long cappedMb = Math.min(mb, Long.MAX_VALUE >>> 20);
+            return new CopernicusBlockBudget(cappedMb << 20);
+        }
+        return new CopernicusBlockBudget(defaultMaxBytes(Runtime.getRuntime().maxMemory()));
     }
 
     static long defaultMaxBytes(final long maxHeapBytes) {

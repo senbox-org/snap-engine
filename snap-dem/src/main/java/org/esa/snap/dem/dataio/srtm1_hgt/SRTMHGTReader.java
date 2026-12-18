@@ -43,8 +43,12 @@ import java.util.zip.ZipFile;
  */
 public class SRTMHGTReader extends AbstractProductReader {
 
+    /** Value of voids in HGT files. The SRTM 1Sec DEM model uses its own no-data value (S1TBX-925). */
+    public static final int HGT_VOID_VALUE = -32768;
+
     private ZipFile zipFile;
     private ImageInputStream imageInputStream = null;
+    private int sourceRasterWidth = SRTM1HgtElevationModelDescriptor.PIXEL_RES + 1;
 
     /**
      * Constructs a new abstract product reader.
@@ -70,54 +74,72 @@ public class SRTMHGTReader extends AbstractProductReader {
         final Path inputPath = ReaderUtils.getPathFromInput(getInput());
         try {
             if (inputPath == null) {
-                throw new IOException("Unable to read hgt file " + getInput().toString());
+                throw new IOException("Unable to read hgt file " + getInput());
             }
 
             final String inputFileName = inputPath.getFileName().toString();
             final String ext = FileUtils.getExtension(inputFileName);
+            final long hgtByteLength;
             if (".zip".equalsIgnoreCase(ext)) {
-                final ZipFile productZip = new ZipFile(inputPath.toFile(), ZipFile.OPEN_READ);
-                // get first hgt
-                final Enumeration<? extends ZipEntry> entries = productZip.entries();
-                while(entries.hasMoreElements()) {
+                zipFile = new ZipFile(inputPath.toFile(), ZipFile.OPEN_READ);
+                ZipEntry hgtEntry = null;
+                final Enumeration<? extends ZipEntry> entries = zipFile.entries();
+                while (entries.hasMoreElements()) {
                     final ZipEntry zipEntry = entries.nextElement();
                     final String name = zipEntry.getName().toLowerCase();
-                    if(name.endsWith(".hgt")) {
-                        final InputStream inputStream = productZip.getInputStream(zipEntry);
-                        imageInputStream = new MemoryCacheImageInputStream(inputStream);
+                    if (name.endsWith(".hgt")) {
+                        hgtEntry = zipEntry;
                         break;
                     }
                 }
+                if (hgtEntry == null) {
+                    throw new IOException("No .hgt entry found in zip file: " + inputPath);
+                }
+                hgtByteLength = hgtEntry.getSize();
+                final InputStream inputStream = zipFile.getInputStream(hgtEntry);
+                imageInputStream = new MemoryCacheImageInputStream(inputStream);
+                imageInputStream.setByteOrder(ByteOrder.BIG_ENDIAN);
             } else {
-                imageInputStream = new FileImageInputStream(inputPath.toFile());
+                final File hgtFile = inputPath.toFile();
+                hgtByteLength = hgtFile.length();
+                imageInputStream = new FileImageInputStream(hgtFile);
                 imageInputStream.setByteOrder(ByteOrder.BIG_ENDIAN);
             }
 
-        } catch (IOException e) {
+            final int samplesPerSide = inferSamplesPerSide(hgtByteLength);
+            sourceRasterWidth = samplesPerSide;
+            final int width = samplesPerSide - 1;
+            final int height = samplesPerSide - 1;
+
+            final Product product = new Product(inputFileName, "HGT", width, height);
+
+            final Band band = new Band("elevation", ProductData.TYPE_INT16, width, height);
+            band.setUnit(Unit.METERS);
+            band.setNoDataValue(HGT_VOID_VALUE);
+            band.setNoDataValueUsed(true);
+            product.addBand(band);
+
+            addGeoCoding(product, inputPath.toFile());
+
+            product.setProductReader(this);
+            product.setFileLocation(inputPath.toFile());
+            product.setModified(false);
+
+            return product;
+        } catch (IOException | RuntimeException e) {
             try {
                 close();
             } catch (IOException ignored) {
             }
             throw e;
         }
+    }
 
-        final int width = SRTM1HgtElevationModelDescriptor.PIXEL_RES;
-        final int height = SRTM1HgtElevationModelDescriptor.PIXEL_RES;
-
-        final String inputFileName = inputPath.getFileName().toString();
-        final Product product = new Product(inputFileName, "HGT", width, height);
-
-        final Band band = new Band("elevation", ProductData.TYPE_INT16, width, height);
-        band.setUnit(Unit.METERS);
-        product.addBand(band);
-
-        addGeoCoding(product, inputPath.toFile());
-
-        product.setProductReader(this);
-        product.setFileLocation(inputPath.toFile());
-        product.setModified(false);
-
-        return product;
+    private static int inferSamplesPerSide(final long byteLength) {
+        if (byteLength == 1201L * 1201L * 2L) {
+            return 1201;
+        }
+        return SRTM1HgtElevationModelDescriptor.PIXEL_RES + 1; // 3601 for 1-arcsec SRTM
     }
 
     private static void addGeoCoding(final Product product, final File inputFile) throws IOException {
@@ -126,22 +148,38 @@ public class SRTMHGTReader extends AbstractProductReader {
         final float northing = info.getNorthing();
         final float easting = info.getEasting();
 
-        float[] lat = new float[]{northing+1, northing+1, northing, northing};
-        float[] lon = new float[]{easting, easting+1, easting, easting+1};
+        float[] lat = new float[]{northing + 1, northing + 1, northing, northing};
+        float[] lon = new float[]{easting, easting + 1, easting, easting + 1};
 
         ReaderUtils.addGeoCoding(product, lat, lon);
     }
 
     @Override
     public void close() throws IOException {
-        super.close();
-        if (imageInputStream != null) {
-            imageInputStream.close();
-            imageInputStream = null;
+        IOException first = null;
+        try {
+            if (imageInputStream != null) {
+                imageInputStream.close();
+                imageInputStream = null;
+            }
+        } catch (IOException e) {
+            first = e;
+        } finally {
+            try {
+                if (zipFile != null) {
+                    zipFile.close();
+                    zipFile = null;
+                }
+            } catch (IOException e) {
+                if (first == null) {
+                    first = e;
+                }
+            } finally {
+                super.close();
+            }
         }
-        if (zipFile != null) {
-            zipFile.close();
-            zipFile = null;
+        if (first != null) {
+            throw first;
         }
     }
 
@@ -153,32 +191,32 @@ public class SRTMHGTReader extends AbstractProductReader {
                                           int sourceStepX, int sourceStepY, Band destBand, int destOffsetX,
                                           int destOffsetY, int destWidth, int destHeight, ProductData destBuffer,
                                           ProgressMonitor pm) throws IOException {
+        if (imageInputStream == null) {
+            throw new IOException("SRTM HGT reader is closed or uninitialized");
+        }
+        final int sourceMaxX = sourceOffsetX + sourceWidth;
+        final int sourceMaxY = sourceOffsetY + sourceHeight;
+        final int stride = this.sourceRasterWidth;
 
-        try {
-            final int sourceMaxX = sourceOffsetX + sourceWidth;
-            final int sourceMaxY = sourceOffsetY + sourceHeight;
-            final int sourceRasterWidth = destBand.getRasterWidth() + 1;
+        final int elemSize = destBuffer.getElemSize();
+        int destPos = 0;
 
-            final int elemSize = destBuffer.getElemSize();
-            int bandOffset = 0;
-            int destPos = 0;
-
-            for (int sourceY = sourceOffsetY; sourceY < sourceMaxY; sourceY += sourceStepY) {
-                final long sourcePosY = (long) sourceY * sourceRasterWidth;
-                if (sourceStepX == 1) {
-                    imageInputStream.seek(bandOffset + elemSize * (sourcePosY + sourceOffsetX));
-                    destBuffer.readFrom(destPos, destWidth, imageInputStream);
-                    destPos += destWidth;
-                } else {
-                    for (int sourceX = sourceOffsetX; sourceX < sourceMaxX; sourceX += sourceStepX) {
-                        imageInputStream.seek(bandOffset + elemSize * (sourcePosY + sourceX));
-                        destBuffer.readFrom(destPos, 1, imageInputStream);
-                        destPos++;
-                    }
+        for (int sourceY = sourceOffsetY; sourceY < sourceMaxY; sourceY += sourceStepY) {
+            if (pm != null && pm.isCanceled()) {
+                throw new java.util.concurrent.CancellationException("SRTM HGT read canceled");
+            }
+            final long sourcePosY = (long) sourceY * stride;
+            if (sourceStepX == 1) {
+                imageInputStream.seek(elemSize * (sourcePosY + sourceOffsetX));
+                destBuffer.readFrom(destPos, destWidth, imageInputStream);
+                destPos += destWidth;
+            } else {
+                for (int sourceX = sourceOffsetX; sourceX < sourceMaxX; sourceX += sourceStepX) {
+                    imageInputStream.seek(elemSize * (sourcePosY + sourceX));
+                    destBuffer.readFrom(destPos, 1, imageInputStream);
+                    destPos++;
                 }
             }
-        } catch (Throwable e) {
-            SystemUtils.LOG.warning("Unable to read SRTM HGT: " + e.getMessage());
         }
     }
 }

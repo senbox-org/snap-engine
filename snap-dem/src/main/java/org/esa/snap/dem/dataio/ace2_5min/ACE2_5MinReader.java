@@ -69,6 +69,7 @@ class ACE2_5MinReader extends AbstractProductReader {
      */
     @Override
     protected Product readProductNodesImpl() throws IOException {
+        closeQuietly();
         initReader();
 
         final Path dataPath = ReaderUtils.getPathFromInput(getInput());
@@ -82,6 +83,9 @@ class ACE2_5MinReader extends AbstractProductReader {
                 final String entryName = FileUtils.getFilenameWithoutExtension(inputFileName) + ".ACE2";
                 _zipFile = new ZipFile(dataPath.toFile());
                 final ZipEntry entry = getZipEntryIgnoreCase(entryName);
+                if (entry == null) {
+                    throw new IOException("Entry '" + entryName + "' not found in zip file: " + dataPath);
+                }
                 final InputStream inputStream = _zipFile.getInputStream(entry);
                 _imageInputStream = new FileCacheImageInputStream(inputStream, createCacheDir());
                 fileName = FileUtils.getFilenameWithoutExtension(entryName);
@@ -90,17 +94,24 @@ class ACE2_5MinReader extends AbstractProductReader {
                 fileName = FileUtils.getFilenameWithoutExtension(inputFileName);
             }
             _imageInputStream.setByteOrder(ByteOrder.LITTLE_ENDIAN);
-        } catch (IOException e) {
-            try {
-                close();
-            } catch (IOException ignored) {
-            }
+            initProduct(ACE2_5MinReaderPlugIn.FORMAT_NAME + '_' + fileName);
+            _product.setFileLocation(dataPath.toFile());
+        } catch (IOException | RuntimeException e) {
+            closeQuietly();
             throw e;
         }
-
-        initProduct(ACE2_5MinReaderPlugIn.FORMAT_NAME + '_' + fileName);
-        _product.setFileLocation(dataPath.toFile());
         return _product;
+    }
+
+    private void closeQuietly() {
+        try {
+            closeImageInputStream();
+        } catch (IOException ignored) {
+        }
+        try {
+            closeZipFile();
+        } catch (IOException ignored) {
+        }
     }
 
     /**
@@ -157,10 +168,26 @@ class ACE2_5MinReader extends AbstractProductReader {
      */
     @Override
     public void close() throws IOException {
-        super.close();
-        closeImageInputStream();
-        closeZipFile();
-        _product = null;
+        IOException first = null;
+        try {
+            closeImageInputStream();
+        } catch (IOException e) {
+            first = e;
+        } finally {
+            try {
+                closeZipFile();
+            } catch (IOException e) {
+                if (first == null) {
+                    first = e;
+                }
+            } finally {
+                _product = null;
+                super.close();
+            }
+        }
+        if (first != null) {
+            throw first;
+        }
     }
 
     private void closeImageInputStream() throws IOException {
@@ -219,7 +246,7 @@ class ACE2_5MinReader extends AbstractProductReader {
     }
 
 
-    private void readRasterDataImpl(final float[] elems,
+    private synchronized void readRasterDataImpl(final float[] elems,
                                     final int sourceOffsetY,
                                     final int sourceOffsetX,
                                     final int sourceStepX,
@@ -234,20 +261,20 @@ class ACE2_5MinReader extends AbstractProductReader {
                 int sourceY = sourceOffsetY;
                 for (int destY = 0; destY < destHeight; destY++) {
                     if (pm.isCanceled()) {
-                        break;
+                        throw new java.util.concurrent.CancellationException("ACE2 read canceled");
                     }
                     final long sourcePos = (long) sourceY * sceneWidth + sourceOffsetX;
                     final int destPos = destY * destWidth;
                     _imageInputStream.seek(4 * sourcePos);      // 4 byte
                     _imageInputStream.readFully(elems, destPos, destWidth);
                     sourceY += sourceStepY;
-                    pm.worked(sourceStepY);
+                    pm.worked(1);
                 }
             } else {
                 int sourceY = sourceOffsetY;
                 for (int destY = 0; destY < destHeight; destY++) {
                     if (pm.isCanceled()) {
-                        break;
+                        throw new java.util.concurrent.CancellationException("ACE2 read canceled");
                     }
                     int sourceX = sourceOffsetX;
                     for (int destX = 0; destX < destWidth; destX++) {
@@ -258,7 +285,7 @@ class ACE2_5MinReader extends AbstractProductReader {
                         sourceX += sourceStepX;
                     }
                     sourceY += sourceStepY;
-                    pm.worked(sourceStepY);
+                    pm.worked(1);
                 }
             }
         } finally {

@@ -24,12 +24,12 @@ public class Copernicus90mElevationModelDescriptor extends AbstractElevationMode
 
     @Override
     public int getRasterWidth() {
-        return RASTER_SIZE;
+        return NUM_X_TILES * RASTER_SIZE;
     }
 
     @Override
     public int getRasterHeight() {
-        return RASTER_SIZE;
+        return NUM_Y_TILES * RASTER_SIZE;
     }
 
     @Override

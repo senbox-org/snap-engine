@@ -1,14 +1,19 @@
 package org.esa.snap.dem.dataio.copernicus;
 
+import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.core.dataop.dem.ElevationModel;
 import org.esa.snap.core.dataop.dem.ElevationTile;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.dem.dataio.GeoidModel;
 import org.esa.snap.runtime.Config;
 
+import java.io.IOException;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 
 
@@ -109,6 +114,11 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         this.source = source;
         sourceWidth = source.getWidth();
         sourceHeight = source.getHeight();
+        if (sourceWidth <= 0 || sourceHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) {
+            throw new IllegalArgumentException("Copernicus DEM tile dimensions must be positive: source="
+                                                       + sourceWidth + "x" + sourceHeight + ", target="
+                                                       + targetWidth + "x" + targetHeight);
+        }
         this.targetWidth = targetWidth;
         this.targetHeight = targetHeight;
         this.tileXIndex = tileXIndex;
@@ -168,35 +178,45 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
                 || !OVERRIDE_ADJUSTED_WARNED.compareAndSet(false, true)) {
             return;
         }
-        // Two quite different adjustments end up here; saying "not a whole multiple" for a value
-        // that was merely capped at the tile height would be untrue.
-        final String reason = effectiveBlockRows == targetHeight && blockRowsOverride > targetHeight
-                ? " is larger than the DEM tile (" + targetHeight + " rows)"
-                : " is not a whole multiple of the DEM GeoTIFF's internal tile height ("
-                  + source.getPreferredBlockHeight() + "), and a smaller read decodes the same"
-                  + " internal tiles repeatedly";
+        final int preferred = source.getPreferredBlockHeight();
+        final String reason;
+        if (effectiveBlockRows == targetHeight && blockRowsOverride > targetHeight) {
+            reason = " is larger than the DEM tile (" + targetHeight + " rows)";
+        } else if (preferred <= 1) {
+            reason = " is below the minimum block height (" + MIN_DERIVED_BLOCK_ROWS + " rows)";
+        } else {
+            reason = " is not a whole multiple of the DEM GeoTIFF's internal tile height ("
+                    + preferred + "), and a smaller read decodes the same internal tiles repeatedly";
+        }
         SystemUtils.LOG.warning(BLOCK_ROWS_KEY + '=' + blockRowsOverride + reason
                 + "; using " + effectiveBlockRows + " instead.");
     }
 
 
     @Override
-    public synchronized void dispose() {
-        if (disposed) {
-            // BaseElevationModel.dispose() disposes every cached tile and then walks the
-            // ElevationFiles, which dispose the same tile objects again, so a repeat call is
-            // normal. CopernicusTileSource.close() carries no repeat-call contract of its own.
-            return;
-        }
-        // Marked before the blocks are dropped: BaseElevationModel re-reads any sample whose tile
-        // reports disposed after the read, so a read overlapping this teardown must see the flag.
+    public void dispose() {
+        // Marked before taking the monitor: BaseElevationModel re-reads any sample whose tile
+        // reports disposed after the read, and an in-flight loadBlockAndGetSample will abort
+        // before committing a dead block into the shared budget.
         disposed = true;
-        clearCache();
-        source.close();
+        synchronized (this) {
+            if (blocksCleared) {
+                return;
+            }
+            blocksCleared = true;
+            clearCache();
+            source.close();
+        }
     }
+
+    private boolean blocksCleared;
 
     @Override
     public float getSample(final int pixelX, final int pixelY) throws Exception {
+        if (pixelX < 0 || pixelX >= targetWidth || pixelY < 0 || pixelY >= targetHeight) {
+            throw new IndexOutOfBoundsException("Pixel (" + pixelX + ", " + pixelY + ") outside "
+                                                        + targetWidth + "x" + targetHeight);
+        }
         final int blockIndex = pixelY / blockRows;
         final float[] block = blocks.get(blockIndex);
         if (block != null) {
@@ -212,7 +232,45 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         return loadBlockAndGetSample(blockIndex, pixelX, pixelY);
     }
 
-    private synchronized float loadBlockAndGetSample(final int blockIndex, final int pixelX, final int pixelY)
+    /**
+     * Receives failures to read the tile's own data from its source while the tile is not disposed (from the
+     * {@value #READ_FAILURES_BEFORE_REPORT}th on), i.e. a cached
+     * file whose header is valid but whose data is truncated or corrupt. Other failures of a block load (the geoid,
+     * cancellation) are not passed on. Called without this tile's lock held.
+     */
+    public void setReadFailureHandler(final Consumer<Exception> handler) {
+        this.readFailureHandler = handler;
+    }
+
+    private volatile Consumer<Exception> readFailureHandler;
+
+    // A single failed read can be transient (network share, antivirus lock): the file is reported unreadable
+    // only once its data failed to read this many times
+    static final int READ_FAILURES_BEFORE_REPORT = 2;
+    private final AtomicInteger unreadableReads = new AtomicInteger();
+
+    /** A failure of {@code source.readRows}: the cached file itself cannot be read. */
+    static final class UnreadableTileDataException extends IOException {
+        UnreadableTileDataException(final Exception cause) {
+            super("Unreadable Copernicus DEM tile data: " + cause, cause);
+        }
+    }
+
+    private float loadBlockAndGetSample(final int blockIndex, final int pixelX, final int pixelY) throws Exception {
+        try {
+            return loadBlockAndGetSampleLocked(blockIndex, pixelX, pixelY);
+        } catch (UnreadableTileDataException e) {
+            final Consumer<Exception> handler = readFailureHandler;
+            if (!disposed && handler != null && unreadableReads.incrementAndGet() >= READ_FAILURES_BEFORE_REPORT) {
+                // outside the tile lock: the handler takes its ElevationFile's lock, which in turn
+                // disposes tiles (file lock, then tile lock)
+                handler.accept(e);
+            }
+            throw e;
+        }
+    }
+
+    private synchronized float loadBlockAndGetSampleLocked(final int blockIndex, final int pixelX, final int pixelY)
             throws Exception {
         if (disposed) {
             throw new IllegalStateException("Copernicus DEM tile has been disposed");
@@ -221,6 +279,9 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         if (block == null) {
             final int blockStartY = blockIndex * blockRows;
             block = loadRows(blockStartY, Math.min(blockRows, targetHeight - blockStartY));
+            if (disposed) {
+                throw new IllegalStateException("Copernicus DEM tile has been disposed");
+            }
             blocks.set(blockIndex, block);
             referenced.set(blockIndex, 0);
             if (budget != null) {
@@ -291,43 +352,102 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
     }
 
     private float[] loadRows(final int targetStartY, final int rows) throws Exception {
-        final float[] targetRows = new float[targetWidth * rows];
+        ProgressMonitorContext.checkCanceled();
         final int sourceStartY = Math.min(targetStartY, sourceHeight - 1);
         final int sourceRows = Math.max(1, Math.min(rows, sourceHeight - sourceStartY));
-        final float[] sourceRowsData = source.readRows(sourceStartY, sourceRows);
+        // the geoid first: failing to load it says nothing about this tile's file
+        final GeoidModel egm = useDEMGravitationalModel ? CopernicusElevationModel.geoidOf(demModel) : null;
+        final float[] sourceRowsData;
+        try {
+            sourceRowsData = source.readRows(sourceStartY, sourceRows);
+        } catch (CancellationException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {
+            if (disposed || e instanceof NullPointerException || e instanceof ClassCastException) {
+                // the source was closed under the read, or a bug: neither is a sign of a bad file
+                throw e;
+            }
+            throw new UnreadableTileDataException(e);
+        }
+
+        final double[][] workspace = useDEMGravitationalModel ? new double[4][4] : null;
+        final double noDataValue = (demModel != null && demModel.getDescriptor() != null)
+                ? demModel.getDescriptor().getNoDataValue()
+                : Double.NaN;
+
+        final float[] targetRows;
+        if (sourceWidth == targetWidth && sourceRows == rows) {
+            // 1:1 resolution (all tiles between 50S and 50N): modify in-place without extra copy or
+            // horizontal resampling, avoiding both a 14.7 MB transient spike and 0.0 * NaN corruption.
+            targetRows = sourceRowsData;
+            if (useDEMGravitationalModel) {
+                for (int row = 0; row < rows; row++) {
+                    if ((row & 31) == 0) {
+                        ProgressMonitorContext.checkCanceled();
+                    }
+                    addGravitationalModel(targetStartY + row, targetRows, row * targetWidth, egm, workspace, noDataValue);
+                }
+            }
+            return targetRows;
+        }
+
+        targetRows = new float[targetWidth * rows];
         final double upSamplingFactor = (double) targetWidth / (double) sourceWidth;
 
         for (int row = 0; row < rows; row++) {
+            if ((row & 31) == 0) {
+                ProgressMonitorContext.checkCanceled();
+            }
             final int sourceRow = Math.min(row, sourceRows - 1);
             final int sourceOffset = sourceRow * sourceWidth;
             final int targetOffset = row * targetWidth;
-            for (int x = 0; x < targetWidth; x++) {
-                final double sourceX = x / upSamplingFactor;
-                final int sx0 = Math.min((int) sourceX, sourceWidth - 1);
-                final int sx1 = Math.min(sx0 + 1, sourceWidth - 1);
-                final double mu = sourceX - sx0;
-                final double sv0 = sourceRowsData[sourceOffset + sx0];
-                final double sv1 = sourceRowsData[sourceOffset + sx1];
-                targetRows[targetOffset + x] = (float) ((1.0 - mu) * sv0 + mu * sv1);
+            if (sourceWidth == targetWidth) {
+                System.arraycopy(sourceRowsData, sourceOffset, targetRows, targetOffset, targetWidth);
+            } else {
+                for (int x = 0; x < targetWidth; x++) {
+                    final double sourceX = x / upSamplingFactor;
+                    final int sx0 = Math.min((int) sourceX, sourceWidth - 1);
+                    final int sx1 = Math.min(sx0 + 1, sourceWidth - 1);
+                    final double mu = sourceX - sx0;
+                    final float sv0 = sourceRowsData[sourceOffset + sx0];
+                    if (mu == 0.0 || sx0 == sx1) {
+                        targetRows[targetOffset + x] = sv0;
+                    } else {
+                        final float sv1 = sourceRowsData[sourceOffset + sx1];
+                        final boolean valid0 = !Float.isNaN(sv0);
+                        final boolean valid1 = !Float.isNaN(sv1);
+                        if (valid0 && valid1) {
+                            targetRows[targetOffset + x] = (float) ((1.0 - mu) * sv0 + mu * sv1);
+                        } else if (!valid0 && !valid1) {
+                            targetRows[targetOffset + x] = Float.NaN;
+                        } else {
+                            // Do not smear NaN into adjacent valid terrain: pick nearest sample.
+                            targetRows[targetOffset + x] = mu < 0.5 ? sv0 : sv1;
+                        }
+                    }
+                }
             }
             if (useDEMGravitationalModel) {
-                addGravitationalModel(targetStartY + row, targetRows, targetOffset);
+                addGravitationalModel(targetStartY + row, targetRows, targetOffset, egm, workspace, noDataValue);
             }
         }
         return targetRows;
     }
 
-    private void addGravitationalModel(final int localY, final float[] targetRows, final int targetOffset) throws Exception {
-        // Copernicus DEM heights are relative to EGM2008, not EGM96
-        final GeoidModel egm = CopernicusElevationModel.geoidOf(demModel);
-        final double[][] workspace = new double[4][4];
-        final double noDataValue = demModel.getDescriptor().getNoDataValue();
+    private void addGravitationalModel(final int localY, final float[] targetRows, final int targetOffset,
+                                       final GeoidModel egm, final double[][] workspace, final double noDataValue) {
         final double lat = 90.0 - tileYIndex - (double) localY / (double) targetHeight;
         final double lon0 = tileXIndex - 180.0;
         final double lonStep = 1.0 / (double) targetWidth;
         for (int x = 0; x < targetWidth; x++) {
-            if (targetRows[targetOffset + x] != noDataValue) {
-                targetRows[targetOffset + x] += egm.getEGM(lat, lon0 + x * lonStep, workspace);
+            final float h = targetRows[targetOffset + x];
+            if (!Float.isNaN(h) && h != noDataValue) {
+                float ellipsoidal = h + egm.getEGM(lat, lon0 + x * lonStep, workspace);
+                if (noDataValue == 0.0 && ellipsoidal == 0.0f) {
+                    // Valid land whose H + N happens to round to 0.0f must not collide with NO_DATA_VALUE (0.0)
+                    ellipsoidal = Float.MIN_VALUE;
+                }
+                targetRows[targetOffset + x] = ellipsoidal;
             }
         }
     }

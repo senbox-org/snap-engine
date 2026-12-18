@@ -101,6 +101,79 @@ public class FileElevationModelTest {
         }
     }
 
+    @Test
+    public void pixelWidthOfGlobalDemIsNotFoldedToOnePixel() throws Exception {
+        // 360 x 4 one-degree pixels covering -180..180: a single UL-UR difference (359 deg) folded by
+        // "360 - d" would report 1 deg for the whole raster.
+        assertPixelWidth(360, -179.5, 359.0);
+    }
+
+    @Test
+    public void pixelWidthOfAntimeridianCrossingDemIsItsRealSpan() throws Exception {
+        // 20 one-degree pixels from 170E to 170W
+        assertPixelWidth(20, 170.5, 19.0);
+    }
+
+    @Test
+    public void lonSpanHandlesGeoCodingsThatWrapLongitudes() {
+        // tie-point / pixel geocodings report longitudes in [-180, 180]: an antimeridian-crossing
+        // raster from 170E to 171W has UL 170, mid -180 (= 180), UR -171. |UL - UR| would give 341.
+        assertEquals(19.0, FileElevationModel.lonSpan(170.0, -180.0, -171.0), 1.0e-9);
+        // global raster: UL -180, mid 0, UR 179
+        assertEquals(359.0, FileElevationModel.lonSpan(-180.0, 0.0, 179.0), 1.0e-9);
+        // ordinary raster
+        assertEquals(2.5, FileElevationModel.lonSpan(10.0, 11.25, 12.5), 1.0e-9);
+    }
+
+    @Test
+    public void pixelWidthInMetersIsTheMeridionalDistance() throws Exception {
+        // Terrain Flattening sizes its (degree-spaced, both axes) grid oversampling on this value,
+        // so it must not shrink with cos(lat)
+        final File demFile = File.createTempFile("FileElevationModelTest", ".tif");
+        demFile.deleteOnExit();
+        try {
+            writeSyntheticDem(demFile); // 1 deg pixels around 48N
+            final FileElevationModel dem = new FileElevationModel(demFile,
+                    ResamplingFactory.NEAREST_NEIGHBOUR_NAME, 0.0, false);
+            try {
+                final double expected = dem.getPixelWidthInDegrees() * Math.PI / 180.0
+                        * org.esa.snap.engine_utilities.eo.Constants.semiMinorAxis;
+                assertEquals(expected, dem.getPixelWidthInMeters(), 1.0e-6);
+            } finally {
+                dem.dispose();
+            }
+        } finally {
+            demFile.delete();
+        }
+    }
+
+    private static void assertPixelWidth(final int width, final double easting, final double expectedSpan) throws Exception {
+        final File demFile = File.createTempFile("FileElevationModelTest", ".tif");
+        demFile.deleteOnExit();
+        try {
+            final int height = 4;
+            final Product product = new Product("synthetic-dem", "GeoTIFF", width, height);
+            final Band band = product.addBand("elevation", ProductData.TYPE_FLOAT32);
+            band.setDataElems(new float[width * height]);
+            ImageManager.getInstance().getSourceImage(band, 0);
+            product.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, width, height,
+                    easting, NORTHING, PIXEL_SIZE_DEG, PIXEL_SIZE_DEG));
+            ProductIO.writeProduct(product, demFile, "GeoTIFF", false);
+
+            // applyEGM = false: the geoid is never loaded, so this also runs offline
+            final FileElevationModel dem = new FileElevationModel(demFile,
+                    ResamplingFactory.NEAREST_NEIGHBOUR_NAME, 0.0, false);
+            try {
+                assertEquals(expectedSpan, dem.getTileWidthInDegrees(), 1.0e-6);
+                assertEquals(PIXEL_SIZE_DEG, dem.getPixelWidthInDegrees(), 1.0e-6);
+            } finally {
+                dem.dispose();
+            }
+        } finally {
+            demFile.delete();
+        }
+    }
+
     private static double valueAt(final int row, final int col) {
         return row * 10.0 + col;
     }

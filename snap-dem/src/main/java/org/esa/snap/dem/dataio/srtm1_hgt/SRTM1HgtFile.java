@@ -39,6 +39,23 @@ public final class SRTM1HgtFile extends ElevationFile {
         this.demModel = model;
     }
 
+    @Override
+    protected boolean findLocalFile() {
+        if (super.findLocalFile()) {
+            return true;
+        }
+        final String name = localFile.getName();
+        final int dot = name.indexOf('.');
+        if (dot > 0) {
+            final File unzipped = new File(localFile.getParentFile(), name.substring(0, dot) + ".hgt");
+            if (unzipped.isFile() && unzipped.length() > 0) {
+                localFile = unzipped;
+                return true;
+            }
+        }
+        return false;
+    }
+
     protected ElevationTile createTile(final Product product) throws IOException {
         final SRTM1HgtElevationTile tile = new SRTM1HgtElevationTile(demModel, product);
         demModel.updateCache(tile);

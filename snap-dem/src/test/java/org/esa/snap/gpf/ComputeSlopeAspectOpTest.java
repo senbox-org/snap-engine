@@ -1,16 +1,16 @@
 package org.esa.snap.gpf;
 
 import com.bc.ceres.annotation.STTM;
-import com.bc.ceres.test.LongTestRunner;
+import com.bc.ceres.core.ProgressMonitor;
 import org.esa.snap.core.datamodel.*;
 import org.esa.snap.dem.gpf.ComputeSlopeAspectOp;
 import org.esa.snap.engine_utilities.datamodel.AbstractMetadata;
 import org.esa.snap.engine_utilities.gpf.OperatorUtils;
 import org.esa.snap.engine_utilities.gpf.ReaderUtils;
-import org.esa.snap.engine_utilities.util.TestUtils;
+import org.geotools.referencing.crs.DefaultGeographicCRS;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import static org.junit.Assume.assumeTrue;
+
+import static org.junit.Assert.*;
 
 public class ComputeSlopeAspectOpTest {
 
@@ -19,15 +19,110 @@ public class ComputeSlopeAspectOpTest {
     public void testComputeXYResolutions() {
         Product product = createProduct("type", 7731, 7851);
 
-        ComputeSlopeAspectOp op = new ComputeSlopeAspectOp();
-        op.setSourceProduct(product);
-        final double xRes = op.getResolutionXAtCentre(product);
-        final double yRes = op.getResolutionYAtCentre(product);
+        final double xRes = ComputeSlopeAspectOp.getResolutionXAtCentre(product);
+        final double yRes = ComputeSlopeAspectOp.getResolutionYAtCentre(product);
 
-        final double xResExp = 29.98405034556281;
-        final double yResExp = 30.05407836258074;
-        assumeTrue(Math.abs(xRes - xResExp) <= 1e-3);
-        assumeTrue(Math.abs(yRes - yResExp) <= 1e-3);
+        final double xResExp = 30.031129665593294;
+        final double yResExp = 29.993775284026995;
+        assertEquals(xResExp, xRes, 1e-3);
+        assertEquals(yResExp, yRes, 1e-3);
+        product.dispose();
+    }
+
+    @Test
+    public void testSmallAndOddWidthResolutionsDoNotDivideByWrongSpan() throws Exception {
+        final Product odd = new Product("odd", "test", 3, 3);
+        odd.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, 3, 3, 0.0, 0.0, 0.01, 0.01));
+        final Product wide = new Product("wide", "test", 20, 20);
+        wide.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, 20, 20, 0.0, 0.0, 0.01, 0.01));
+        try {
+            assertEquals(ComputeSlopeAspectOp.getResolutionXAtCentre(wide),
+                         ComputeSlopeAspectOp.getResolutionXAtCentre(odd), 1.0);
+            assertEquals(ComputeSlopeAspectOp.getResolutionYAtCentre(wide),
+                         ComputeSlopeAspectOp.getResolutionYAtCentre(odd), 1.0);
+        } finally {
+            odd.dispose();
+            wide.dispose();
+        }
+    }
+
+    @Test
+    public void testSlopeAndAspectInDegreesForCardinalPlanesAndFlatTerrain() throws Exception {
+        // 45-degree planes with 10 m spacing: dz = 10 m per pixel
+        verifyCardinalPlane((x, y) -> y * 10f, 45.0f, 0.0f);    // downslope North (0 deg)
+        verifyCardinalPlane((x, y) -> -x * 10f, 45.0f, 90.0f);  // downslope East (90 deg)
+        verifyCardinalPlane((x, y) -> -y * 10f, 45.0f, 180.0f); // downslope South (180 deg)
+        verifyCardinalPlane((x, y) -> x * 10f, 45.0f, 270.0f);  // downslope West (270 deg)
+        // Flat plane at 0.0 m with noDataValueUsed=false: must NOT reject 0.0 m, slope=0, aspect=NaN
+        verifyFlatPlane(0.0f, false);
+    }
+
+    private interface PlaneFn {
+        float z(int x, int y);
+    }
+
+    private static void verifyCardinalPlane(PlaneFn fn, float expectedSlopeDeg, float expectedAspectDeg) throws Exception {
+        final int w = 9, h = 9;
+        final Product src = createBandDemProduct(w, h, fn, false);
+        final ComputeSlopeAspectOp op = new ComputeSlopeAspectOp();
+        op.setSourceProduct(src);
+        op.setParameter("demName", "Band DEM");
+        op.setParameter("demBandName", "elevation");
+        final Product tgt = op.getTargetProduct();
+        try {
+            final float[] slope = new float[w * h];
+            final float[] aspect = new float[w * h];
+            tgt.getBand("slope").readPixels(0, 0, w, h, slope, ProgressMonitor.NULL);
+            tgt.getBand("aspect").readPixels(0, 0, w, h, aspect, ProgressMonitor.NULL);
+
+            assertEquals(expectedSlopeDeg, slope[4 * w + 4], 1e-3f);
+            assertEquals(expectedAspectDeg, aspect[4 * w + 4], 1e-3f);
+            assertTrue(tgt.getBand("slope").isNoDataValueUsed());
+            assertTrue(tgt.getBand("aspect").isNoDataValueUsed());
+        } finally {
+            op.dispose();
+            src.dispose();
+        }
+    }
+
+    private static void verifyFlatPlane(float zConst, boolean noDataUsed) throws Exception {
+        final int w = 7, h = 7;
+        final Product src = createBandDemProduct(w, h, (x, y) -> zConst, noDataUsed);
+        final ComputeSlopeAspectOp op = new ComputeSlopeAspectOp();
+        op.setSourceProduct(src);
+        op.setParameter("demName", "Band DEM");
+        op.setParameter("demBandName", "elevation");
+        final Product tgt = op.getTargetProduct();
+        try {
+            final float[] slope = new float[w * h];
+            final float[] aspect = new float[w * h];
+            tgt.getBand("slope").readPixels(0, 0, w, h, slope, ProgressMonitor.NULL);
+            tgt.getBand("aspect").readPixels(0, 0, w, h, aspect, ProgressMonitor.NULL);
+            assertEquals(0.0f, slope[3 * w + 3], 0.0f);
+            assertTrue("Flat terrain aspect must be NaN (not 0.0 North)", Float.isNaN(aspect[3 * w + 3]));
+        } finally {
+            op.dispose();
+            src.dispose();
+        }
+    }
+
+    private static Product createBandDemProduct(int w, int h, PlaneFn fn, boolean noDataUsed) throws Exception {
+        final Product p = new Product("plane", "test", w, h);
+        p.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, w, h, 10.0, 50.0, 0.001, 0.001));
+        final MetadataElement absRoot = AbstractMetadata.addAbstractedMetadataHeader(p.getMetadataRoot());
+        absRoot.setAttributeDouble(AbstractMetadata.range_spacing, 10.0);
+        absRoot.setAttributeDouble(AbstractMetadata.azimuth_spacing, 10.0);
+        final Band b = p.addBand("elevation", ProductData.TYPE_FLOAT32);
+        b.setNoDataValue(0.0);
+        b.setNoDataValueUsed(noDataUsed);
+        final float[] data = new float[w * h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                data[y * w + x] = fn.z(x, y);
+            }
+        }
+        b.setData(ProductData.createInstance(data));
+        return p;
     }
 
     public static Product createProduct(final String type, final int w, final int h) {

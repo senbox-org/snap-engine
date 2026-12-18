@@ -16,8 +16,11 @@
 package org.esa.snap.dem.gpf;
 
 import com.bc.ceres.core.ProgressMonitor;
+import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.core.datamodel.*;
 import org.esa.snap.core.dataop.dem.ElevationModel;
+import org.esa.snap.core.dataop.dem.ElevationModelDescriptor;
+import org.esa.snap.core.dataop.dem.ElevationModelRegistry;
 import org.esa.snap.core.dataop.resamp.Resampling;
 import org.esa.snap.core.dataop.resamp.ResamplingFactory;
 import org.esa.snap.core.gpf.Operator;
@@ -42,6 +45,7 @@ import org.esa.snap.engine_utilities.eo.GeoUtils;
 import java.awt.Rectangle;
 import java.io.File;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 
 /**
  * This operator computes slope and aspect from DEM for a given source product.
@@ -76,22 +80,23 @@ public final class ComputeSlopeAspectOp extends Operator {
     private Boolean externalDEMApplyEGM = false;
 
     @Parameter(label = "Elevation Band Name", defaultValue = "elevation")
-    private String demBandName;
+    private String demBandName = "elevation";
 
 
-    private ElevationModel dem = null;
+    private volatile ElevationModel dem = null;
     private int sourceImageWidth = 0;
     private int sourceImageHeight = 0;
-    private boolean isElevationModelAvailable = false;
-    private double demNoDataValue = 0.0; // no data value for DEM
-    private double noDataValue = 0.0;
+    private volatile boolean isElevationModelAvailable = false;
+    private volatile double demNoDataValue = 0.0; // no data value for DEM
+    private volatile long demNoDataBits = Double.doubleToLongBits(0.0);
+    private boolean demNoDataUsed = true;
+    private static final float SLOPE_ASPECT_NO_DATA = Float.NaN;
     private double rangeSpacing = 0.0;
     private double azimuthSpacing = 0.0;
     private Band demBand = null; // source band
     private Band elevationBand = null; // target band
     private Band slopeBand = null; // target band
     private Band aspectBand = null; // target band
-    private Resampling selectedResampling = null;
 
     /**
      * Initializes this operator and sets the one and only target product.
@@ -107,6 +112,7 @@ public final class ComputeSlopeAspectOp extends Operator {
      */
     @Override
     public void initialize() throws OperatorException {
+        ensureSingleRasterSize(sourceProduct);
 
         try {
             getPixelSpacings();
@@ -123,83 +129,142 @@ public final class ComputeSlopeAspectOp extends Operator {
     }
 
     @Override
+    public void doExecute(ProgressMonitor pm) throws OperatorException {
+        pm.beginTask("Initializing Elevation Model", 1);
+        try {
+            if (demBand == null) {
+                getElevationModel();
+                elevationBand.setNoDataValue(demNoDataValue);
+                elevationBand.setNoDataValueUsed(demNoDataUsed);
+            }
+            pm.worked(1);
+        } catch (Throwable e) {
+            OperatorUtils.catchOperatorException(getId(), e);
+        } finally {
+            pm.done();
+        }
+    }
+
+    @Override
     public synchronized void dispose() {
         if (dem != null) {
             dem.dispose();
             dem = null;
         }
+        isElevationModelAvailable = false;
+        super.dispose();
     }
 
     private void getPixelSpacings() throws Exception {
 
         final MetadataElement absRoot = AbstractMetadata.getAbstractedMetadata(sourceProduct);
         if (absRoot != null) {
-            rangeSpacing = absRoot.getAttributeDouble(AbstractMetadata.range_spacing);
-            azimuthSpacing = absRoot.getAttributeDouble(AbstractMetadata.azimuth_spacing);
+            rangeSpacing = absRoot.getAttributeDouble(AbstractMetadata.range_spacing, AbstractMetadata.NO_METADATA);
+            azimuthSpacing = absRoot.getAttributeDouble(AbstractMetadata.azimuth_spacing, AbstractMetadata.NO_METADATA);
         }
 
         if (rangeSpacing == AbstractMetadata.NO_METADATA || azimuthSpacing == AbstractMetadata.NO_METADATA ||
-                rangeSpacing == 0.0 || azimuthSpacing == 0.0) {
+                rangeSpacing <= 0.0 || azimuthSpacing <= 0.0) {
             rangeSpacing = getResolutionXAtCentre(sourceProduct);
             azimuthSpacing = getResolutionYAtCentre(sourceProduct);
+        }
+        if (!(rangeSpacing > 0.0) || !(azimuthSpacing > 0.0)) {
+            throw new OperatorException("Unable to determine positive pixel spacing for source product.");
         }
     }
 
     public static double getResolutionXAtCentre(final Product product) {
-        final int numPixelsX = Math.min(400, product.getSceneRasterWidth());
-        final int halfX = numPixelsX / 2;
-        final int centreX = product.getSceneRasterWidth() / 2;
-        final int centreY = product.getSceneRasterHeight() / 2;
-
         final GeoCoding geoCoding = product.getSceneGeoCoding();
-        final GeoPos geoPosX1 = geoCoding.getGeoPos(new PixelPos(centreX - halfX, centreY), null);
-        final GeoPos geoPosX2 = geoCoding.getGeoPos(new PixelPos(centreX + halfX, centreY), null);
+        if (geoCoding == null) {
+            throw new OperatorException("Source product has no geocoding.");
+        }
+        final int width = product.getSceneRasterWidth();
+        if (width < 2) {
+            return 0.0;
+        }
+        final int centreX = width / 2;
+        final int centreY = product.getSceneRasterHeight() / 2;
+        final int halfX = Math.min(200, Math.min(centreX, width - 1 - centreX));
+        final int x1 = halfX > 0 ? centreX - halfX : 0;
+        final int x2 = halfX > 0 ? centreX + halfX : width - 1;
+
+        final GeoPos geoPosX1 = geoCoding.getGeoPos(new PixelPos(x1, centreY), null);
+        final GeoPos geoPosX2 = geoCoding.getGeoPos(new PixelPos(x2, centreY), null);
         final GeoUtils.DistanceHeading distX = GeoUtils.vincenty_inverse(geoPosX1, geoPosX2);
 
-        return distX.distance / numPixelsX;
+        return distX.distance / (x2 - x1);
     }
 
     public static double getResolutionYAtCentre(final Product product) {
-        final int numPixelsY = Math.min(400, product.getSceneRasterHeight());
-        final int halfY = numPixelsY / 2;
-        final int centreX = product.getSceneRasterWidth() / 2;
-        final int centreY = product.getSceneRasterHeight() / 2;
-
         final GeoCoding geoCoding = product.getSceneGeoCoding();
-        final GeoPos geoPosY1 = geoCoding.getGeoPos(new PixelPos(centreX, centreY - halfY), null);
-        final GeoPos geoPosY2 = geoCoding.getGeoPos(new PixelPos(centreX, centreY + halfY), null);
+        if (geoCoding == null) {
+            throw new OperatorException("Source product has no geocoding.");
+        }
+        final int height = product.getSceneRasterHeight();
+        if (height < 2) {
+            return 0.0;
+        }
+        final int centreX = product.getSceneRasterWidth() / 2;
+        final int centreY = height / 2;
+        final int halfY = Math.min(200, Math.min(centreY, height - 1 - centreY));
+        final int y1 = halfY > 0 ? centreY - halfY : 0;
+        final int y2 = halfY > 0 ? centreY + halfY : height - 1;
+
+        final GeoPos geoPosY1 = geoCoding.getGeoPos(new PixelPos(centreX, y1), null);
+        final GeoPos geoPosY2 = geoCoding.getGeoPos(new PixelPos(centreX, y2), null);
         final GeoUtils.DistanceHeading distY = GeoUtils.vincenty_inverse(geoPosY1, geoPosY2);
 
-        return distY.distance / numPixelsY;
+        return distY.distance / (y2 - y1);
     }
 
     private void checkDEM() throws Exception {
-
-        if (demName.equals("External DEM") && externalDEMFile == null) {
-            throw new OperatorException("External DEM file is not found");
+        if (demName == null || demName.isEmpty()) {
+            throw new OperatorException("DEM name is not specified.");
         }
-
+        if (demBandName == null || demBandName.isEmpty()) {
+            demBandName = "elevation";
+        }
         if (externalDEMApplyEGM == null) {
             externalDEMApplyEGM = false;
         }
 
-        selectedResampling = ResamplingFactory.createResampling(demResamplingMethod);
-        if(selectedResampling == null) {
-            throw new OperatorException("Resampling method "+ demResamplingMethod + " is invalid");
-        }
-
-        if (externalDEMFile == null) {
-            DEMFactory.checkIfDEMInstalled(demName);
-        }
-
-        DEMFactory.validateDEM(demName, sourceProduct);
-
-        if (demName.equals("Band DEM")) {
+        if ("Band DEM".equals(demName)) {
             demBand = sourceProduct.getBand(demBandName);
             if (demBand == null) {
                 throw new OperatorException("Source product does not have an elevation band named " + demBandName);
             }
+            demNoDataUsed = demBand.isNoDataValueUsed();
             demNoDataValue = demBand.getNoDataValue();
+            demNoDataBits = Double.doubleToLongBits(demNoDataValue);
+            return;
+        }
+
+        if ("External DEM".equals(demName) && externalDEMFile == null) {
+            throw new OperatorException("External DEM file is not found");
+        }
+
+        final Resampling selectedResampling = ResamplingFactory.createResampling(demResamplingMethod);
+        if (selectedResampling == null) {
+            throw new OperatorException("Resampling method " + demResamplingMethod + " is invalid");
+        }
+
+        if (externalDEMFile != null) {
+            demNoDataUsed = true;
+            demNoDataValue = externalDEMNoDataValue;
+            demNoDataBits = Double.doubleToLongBits(demNoDataValue);
+        } else {
+            DEMFactory.checkIfDEMInstalled(demName);
+            DEMFactory.validateDEM(demName, sourceProduct);
+            final ElevationModelRegistry registry = ElevationModelRegistry.getInstance();
+            ElevationModelDescriptor descriptor = registry.getDescriptor(demName);
+            if (descriptor == null && demName.contains(DEMFactory.AUTODEM)) {
+                descriptor = registry.getDescriptor(DEMFactory.getProperDEMName(demName));
+            }
+            if (descriptor != null) {
+                demNoDataUsed = true;
+                demNoDataValue = descriptor.getNoDataValue();
+                demNoDataBits = Double.doubleToLongBits(demNoDataValue);
+            }
         }
     }
 
@@ -217,6 +282,7 @@ public final class ComputeSlopeAspectOp extends Operator {
                 sourceImageHeight);
 
         ProductUtils.copyProductNodes(sourceProduct, targetProduct);
+        ProductUtils.copyPreferredTileSize(sourceProduct, targetProduct);
 
         addSelectedBands();
     }
@@ -224,41 +290,53 @@ public final class ComputeSlopeAspectOp extends Operator {
     private void addSelectedBands() {
 
         for (Band band : sourceProduct.getBands()) {
+            final String name = band.getName();
+            if (name.equals(demBandName) || name.equals("slope") || name.equals("aspect")) {
+                continue;
+            }
             if (band instanceof VirtualBand) {
-                ProductUtils.copyVirtualBand(targetProduct, (VirtualBand) band, band.getName());
-            } else if (!band.getName().equals(demBandName)) { // not copy dem band directly because it introduces artifacts
-                ProductUtils.copyBand(band.getName(), sourceProduct, targetProduct, true);
+                ProductUtils.copyVirtualBand(targetProduct, (VirtualBand) band, name);
+            } else {
+                ProductUtils.copyBand(name, sourceProduct, targetProduct, true);
             }
         }
 
         slopeBand = new Band("slope", ProductData.TYPE_FLOAT32, sourceImageWidth, sourceImageHeight);
         slopeBand.setUnit(Unit.DEGREES);
+        slopeBand.setNoDataValue(SLOPE_ASPECT_NO_DATA);
+        slopeBand.setNoDataValueUsed(true);
         targetProduct.addBand(slopeBand);
 
         aspectBand = new Band("aspect", ProductData.TYPE_FLOAT32, sourceImageWidth, sourceImageHeight);
         aspectBand.setUnit(Unit.DEGREES);
+        aspectBand.setNoDataValue(SLOPE_ASPECT_NO_DATA);
+        aspectBand.setNoDataValueUsed(true);
         targetProduct.addBand(aspectBand);
 
         elevationBand = new Band(demBandName, ProductData.TYPE_FLOAT32, sourceImageWidth, sourceImageHeight);
         elevationBand.setUnit(Unit.METERS);
+        elevationBand.setNoDataValue(demNoDataValue);
+        elevationBand.setNoDataValueUsed(demNoDataUsed);
         targetProduct.addBand(elevationBand);
     }
 
     private void updateMetadata() {
 
         final MetadataElement absTgt = AbstractMetadata.getAbstractedMetadata(targetProduct);
+        if (absTgt == null) {
+            return;
+        }
 
-        if (externalDEMFile != null) { // if external DEM file is specified by user
+        if (demBand != null) {
+            AbstractMetadata.setAttribute(absTgt, AbstractMetadata.DEM, demName);
+        } else if (externalDEMFile != null) { // if external DEM file is specified by user
             AbstractMetadata.setAttribute(absTgt, AbstractMetadata.DEM, externalDEMFile.getPath());
+            absTgt.setAttributeDouble("external DEM no data value", externalDEMNoDataValue);
         } else {
             AbstractMetadata.setAttribute(absTgt, AbstractMetadata.DEM, demName);
         }
 
         absTgt.setAttributeString("DEM resampling method", demResamplingMethod);
-
-        if (externalDEMFile != null) {
-            absTgt.setAttributeDouble("external DEM no data value", externalDEMNoDataValue);
-        }
     }
 
 
@@ -280,26 +358,23 @@ public final class ComputeSlopeAspectOp extends Operator {
         final int w = targetRectangle.width;
         final int h = targetRectangle.height;
 
-        try {
+        try (ProgressMonitorContext.Scope ignored = ProgressMonitorContext.use(pm)) {
             if (!isElevationModelAvailable && demBand == null) {
                 getElevationModel();
             }
 
             final int extTileHeight = h + 2;
             final int extTileWidth = w + 2;
-            final TileGeoreferencing tileGeoRef = new TileGeoreferencing(
-                    targetProduct, x0 - 1, y0 - 1, extTileWidth, extTileHeight);
-
             final double[][] localDEM = new double[extTileHeight][extTileWidth];
+            final boolean valid;
             if (demBand == null) {
-                final boolean valid = DEMFactory.getLocalDEM(dem, demNoDataValue, demResamplingMethod, tileGeoRef,
-                        x0, y0, w, h, sourceProduct, true, localDEM);
-
-                if (!valid) {
-                    return;
-                }
+                final TileGeoreferencing tileGeoRef = new TileGeoreferencing(
+                        targetProduct, x0 - 1, y0 - 1, extTileWidth, extTileHeight);
+                valid = DEMFactory.getLocalDEM(dem, demNoDataValue, demResamplingMethod, tileGeoRef,
+                        x0, y0, w, h, sourceProduct, true, localDEM, pm);
             } else {
                 getLocalDEMFromBand(x0, y0, w, h, localDEM);
+                valid = true;
             }
 
             final Tile slopeTile = targetTiles.get(slopeBand);
@@ -308,48 +383,118 @@ public final class ComputeSlopeAspectOp extends Operator {
             final ProductData slopeData = slopeTile.getDataBuffer();
             final ProductData aspectData = aspectTile.getDataBuffer();
             final ProductData elevationData = elevationTile.getDataBuffer();
-            final TileIndex targetIndex = new TileIndex(slopeTile);
+            final TileIndex slopeIndex = new TileIndex(slopeTile);
+            final TileIndex aspectIndex = new TileIndex(aspectTile);
+            final TileIndex elevationIndex = new TileIndex(elevationTile);
 
             final int ymax = y0 + h;
             final int xmax = x0 + w;
+
+            if (!valid) {
+                final float elevFill = (float) demNoDataValue;
+                for (int y = y0; y < ymax; ++y) {
+                    ProgressMonitorContext.checkCanceled(pm);
+                    slopeIndex.calculateStride(y);
+                    aspectIndex.calculateStride(y);
+                    elevationIndex.calculateStride(y);
+                    for (int x = x0; x < xmax; ++x) {
+                        slopeData.setElemFloatAt(slopeIndex.getIndex(x), SLOPE_ASPECT_NO_DATA);
+                        aspectData.setElemFloatAt(aspectIndex.getIndex(x), SLOPE_ASPECT_NO_DATA);
+                        elevationData.setElemFloatAt(elevationIndex.getIndex(x), elevFill);
+                    }
+                }
+                return;
+            }
+
+            final double inv8Dx = 1.0 / (8.0 * rangeSpacing);
+            final double inv8Dy = 1.0 / (8.0 * azimuthSpacing);
+            final long noDataBits = demNoDataBits;
+            final boolean checkNoData = demNoDataUsed;
+
             for (int y = y0; y < ymax; ++y) {
-                targetIndex.calculateStride(y);
-                final int yy = y - y0 + 1;
+                ProgressMonitorContext.checkCanceled(pm);
+                slopeIndex.calculateStride(y);
+                aspectIndex.calculateStride(y);
+                elevationIndex.calculateStride(y);
+                final int r0 = y - y0;
+                final double[] row0 = localDEM[r0];
+                final double[] row1 = localDEM[r0 + 1];
+                final double[] row2 = localDEM[r0 + 2];
 
                 for (int x = x0; x < xmax; ++x) {
-                    final int tgtIdx = targetIndex.getIndex(x);
+                    final int c0 = x - x0;
+                    final double z00 = row0[c0];
+                    final double z01 = row0[c0 + 1];
+                    final double z02 = row0[c0 + 2];
+                    final double z10 = row1[c0];
+                    final double z11 = row1[c0 + 1];
+                    final double z12 = row1[c0 + 2];
+                    final double z20 = row2[c0];
+                    final double z21 = row2[c0 + 1];
+                    final double z22 = row2[c0 + 2];
 
-                    final double[] slopeAspect = computeSlope(x, y, x0, y0, localDEM);
-                    slopeData.setElemFloatAt(tgtIdx, (float) slopeAspect[0]);
-                    aspectData.setElemFloatAt(tgtIdx, (float) slopeAspect[1]);
-                    elevationData.setElemFloatAt(tgtIdx, (float)localDEM[yy][x - x0 + 1]);
+                    elevationData.setElemFloatAt(elevationIndex.getIndex(x), (float) z11);
+
+                    if (isInvalid(z00, checkNoData, noDataBits) || isInvalid(z01, checkNoData, noDataBits)
+                            || isInvalid(z02, checkNoData, noDataBits) || isInvalid(z10, checkNoData, noDataBits)
+                            || isInvalid(z11, checkNoData, noDataBits) || isInvalid(z12, checkNoData, noDataBits)
+                            || isInvalid(z20, checkNoData, noDataBits) || isInvalid(z21, checkNoData, noDataBits)
+                            || isInvalid(z22, checkNoData, noDataBits)) {
+                        slopeData.setElemFloatAt(slopeIndex.getIndex(x), SLOPE_ASPECT_NO_DATA);
+                        aspectData.setElemFloatAt(aspectIndex.getIndex(x), SLOPE_ASPECT_NO_DATA);
+                        continue;
+                    }
+
+                    final double b = (z02 + 2.0 * z12 + z22 - z00 - 2.0 * z10 - z20) * inv8Dx;
+                    final double c = (z00 + 2.0 * z01 + z02 - z20 - 2.0 * z21 - z22) * inv8Dy;
+                    final double slope = Math.atan(Math.sqrt(b * b + c * c)) * Constants.RTOD;
+
+                    final float aspectVal;
+                    if (slope <= 0.0) {
+                        aspectVal = SLOPE_ASPECT_NO_DATA;
+                    } else {
+                        double aspect = Math.atan2(-b, -c) * Constants.RTOD;
+                        if (aspect < 0.0) {
+                            aspect += 360.0;
+                        }
+                        aspectVal = (float) aspect;
+                    }
+
+                    slopeData.setElemFloatAt(slopeIndex.getIndex(x), (float) slope);
+                    aspectData.setElemFloatAt(aspectIndex.getIndex(x), aspectVal);
                 }
             }
+        } catch (CancellationException e) {
+            throw e;
         } catch (Throwable e) {
             OperatorUtils.catchOperatorException(getId(), e);
+        } finally {
+            pm.done();
         }
+    }
+
+    private static boolean isInvalid(final double v, final boolean checkNoData, final long noDataBits) {
+        return !Double.isFinite(v) || (checkNoData && Double.doubleToLongBits(v) == noDataBits);
     }
 
     /**
      * Get elevation model.
      */
-    private synchronized void getElevationModel() {
-
-        if (isElevationModelAvailable) return;
-        try {
-            if (externalDEMFile != null) { // if external DEM file is specified by user
-
-                dem = new FileElevationModel(externalDEMFile, demResamplingMethod, externalDEMNoDataValue);
-                ((FileElevationModel) dem).applyEarthGravitionalModel(externalDEMApplyEGM);
-                demNoDataValue = externalDEMNoDataValue;
-                demName = externalDEMFile.getPath();
-
-            } else {
-                dem = DEMFactory.createElevationModel(demName, demResamplingMethod);
-                demNoDataValue = dem.getDescriptor().getNoDataValue();
-            }
-        } catch (Throwable t) {
-            t.printStackTrace();
+    private synchronized void getElevationModel() throws Exception {
+        if (isElevationModelAvailable) {
+            return;
+        }
+        if (externalDEMFile != null) { // if external DEM file is specified by user
+            dem = new FileElevationModel(externalDEMFile, demResamplingMethod, externalDEMNoDataValue,
+                                         externalDEMApplyEGM != null && externalDEMApplyEGM);
+            demNoDataValue = externalDEMNoDataValue;
+            demNoDataBits = Double.doubleToLongBits(demNoDataValue);
+            demNoDataUsed = true;
+        } else {
+            dem = DEMFactory.createElevationModel(demName, demResamplingMethod);
+            demNoDataValue = dem.getDescriptor().getNoDataValue();
+            demNoDataBits = Double.doubleToLongBits(demNoDataValue);
+            demNoDataUsed = true;
         }
         isElevationModelAvailable = true;
     }
@@ -357,7 +502,7 @@ public final class ComputeSlopeAspectOp extends Operator {
     private void getLocalDEMFromBand(final int x0, final int y0, final int w, final int h, final double[][] localDEM) {
 
         // Note: the localDEM covers current tile with 1 extra row above, 1 extra row below, 1 extra column to
-        //       the left and 1 extra column to the right of the tile.
+        //       the left and 1 extra column to the right of the tile. Border indices are clamped to image bounds.
 
         final int maxY = y0 + h + 1;
         final int maxX = x0 + w + 1;
@@ -368,25 +513,13 @@ public final class ComputeSlopeAspectOp extends Operator {
 
         for (int y = y0 - 1; y < maxY; ++y) {
             final int yy = y - y0 + 1;
-
-            if (y < 0 || y >= sourceImageHeight) {
-                for (int i = 0; i < w + 2; ++i) {
-                    localDEM[yy][i] = demNoDataValue;
-                }
-                continue;
-            }
-
-            srcIndex.calculateStride(y);
+            final int clampedY = Math.max(0, Math.min(sourceImageHeight - 1, y));
+            srcIndex.calculateStride(clampedY);
 
             for (int x = x0 - 1; x < maxX; x++) {
                 final int xx = x - x0 + 1;
-
-                if (x < 0 || x >= sourceImageWidth) {
-                    localDEM[yy][xx] = demNoDataValue;
-                    continue;
-                }
-
-                localDEM[yy][xx] = demData.getElemDoubleAt(srcIndex.getIndex(x));
+                final int clampedX = Math.max(0, Math.min(sourceImageWidth - 1, x));
+                localDEM[yy][xx] = demData.getElemDoubleAt(srcIndex.getIndex(clampedX));
             }
         }
     }
@@ -401,34 +534,6 @@ public final class ComputeSlopeAspectOp extends Operator {
         final int sh = syMax - sy0 + 1;
 
         return new Rectangle(sx0, sy0, sw, sh);
-    }
-
-    private double[] computeSlope(final int x, final int y, final int x0, final int y0, final double[][] localDEM) {
-
-        final Double[][] z = new Double[3][3];
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                z[i][j] = localDEM[y - y0 + i][x - x0 + j];
-                if (z[i][j].equals(demNoDataValue)) {
-                    return new double[]{noDataValue, noDataValue};
-                }
-            }
-        }
-
-        final double b = (z[0][2] + 2 * z[1][2] + z[2][2] - z[0][0] - 2 * z[1][0] - z[2][0]) / (8.0 * rangeSpacing);
-        final double c = (z[0][0] + 2 * z[0][1] + z[0][2] - z[2][0] - 2 * z[2][1] - z[2][2]) / (8.0 * azimuthSpacing);
-        final double slope = Math.atan(Math.sqrt(b * b + c * c)) * Constants.RTOD;
-
-        double aspect = Math.atan2(-b, -c);
-        if (aspect < 0.0) {
-            aspect += 2.0 * Math.PI;
-        }
-
-        if (slope <= 0.0) {
-            aspect = noDataValue;
-        }
-
-        return new double[]{slope, aspect};
     }
 
     /**

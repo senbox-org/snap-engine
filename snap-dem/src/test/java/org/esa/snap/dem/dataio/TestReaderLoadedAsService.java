@@ -29,8 +29,10 @@ import static org.junit.Assert.*;
 public class TestReaderLoadedAsService {
 
     @Test
-    public void testACEReaderIsLoaded() {
+    public void testAllReadersAreLoaded() {
         checkReaderIsLoaded("ACE");
+        checkReaderIsLoaded("ACE2");
+        checkReaderIsLoaded("HGT");
     }
 
     private static void checkReaderIsLoaded(String name) {

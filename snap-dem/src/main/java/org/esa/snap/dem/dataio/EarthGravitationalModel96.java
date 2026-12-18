@@ -65,7 +65,7 @@ public final class EarthGravitationalModel96 implements GeoidModel {
     private static final int NUM_OF_BLOCKS_PER_LAT = 9;
 
     private static final int MAX_LATS = NUM_LATS - 1;
-    private static final int MAX_LONS = NUM_LONS - 1;
+    private static final int PERIOD_LONS = NUM_LONS - 1; // col 0 and col 1440 are both 0/360 deg
 
     private final float[][] egm = new float[NUM_LATS][NUM_LONS];
     private static volatile EarthGravitationalModel96 theInstance = null;
@@ -84,83 +84,113 @@ public final class EarthGravitationalModel96 implements GeoidModel {
     static long retryIntervalMs = EarthGravitationalModel2008.RETRY_INTERVAL_MS;
     private static IOException loadFailure = null;
     private static long loadFailureTime = 0L;
+    // After this many failed loads the failure is final for the session (see EarthGravitationalModel2008)
+    static final int MAX_LOAD_ATTEMPTS = EarthGravitationalModel2008.MAX_LOAD_ATTEMPTS;
+    private static int failedLoads = 0;
 
     // assigned under the lock, so concurrent first calls (every DEM tile thread) load the grid only once
     private static synchronized void create() throws IOException {
         if (theInstance != null) {
             return;
         }
-        if (loadFailure != null && (System.nanoTime() - loadFailureTime) / 1_000_000L < retryIntervalMs) {
+        if (loadFailure != null && (failedLoads >= MAX_LOAD_ATTEMPTS
+                || (System.nanoTime() - loadFailureTime) / 1_000_000L < retryIntervalMs)) {
             throw loadFailure;
         }
         try {
             theInstance = new EarthGravitationalModel96();
             loadFailure = null;
         } catch (IOException e) {
-            loadFailure = e;
-            loadFailureTime = System.nanoTime();
-            throw e;
+            throw failed(e);
+        } catch (RuntimeException e) {
+            throw failed(new IOException("Unable to load the EGM96 geoid grid: " + e, e));
         }
     }
 
+    private static IOException failed(final IOException e) {
+        loadFailure = e;
+        loadFailureTime = System.nanoTime();
+        if (++failedLoads >= MAX_LOAD_ATTEMPTS) {
+            loadFailure = new IOException("EGM96 geoid grid unavailable after " + failedLoads
+                                                  + " failed attempts; restart SNAP to try again (" + e.getMessage() + ")", e);
+            SystemUtils.LOG.warning(loadFailure.getMessage());
+        }
+        return loadFailure;
+    }
+
     private EarthGravitationalModel96() throws IOException {
-
         final File demInstallDir = new File(SystemUtils.getAuxDataPath().resolve("dem").toFile(), "egm96");
-        if(!demInstallDir.exists()) {
-            demInstallDir.mkdirs();
+        if (!demInstallDir.isDirectory() && !demInstallDir.mkdirs() && !demInstallDir.isDirectory()) {
+            throw new IOException("Unable to create " + demInstallDir);
         }
-        File localZipFile = new File(demInstallDir, ZIPNAME);
-
-        if(!localZipFile.exists()) {
-                final URL remoteURL = new URL(remoteHTTP);
-                localZipFile = DownloadableContentImpl.getRemoteHttpFile(remoteURL, localZipFile);
-            if(localZipFile == null) {
-                throw new IOException("Unable to download " + remoteURL + " to " + localZipFile);
+        final File targetZipFile = new File(demInstallDir, ZIPNAME);
+        File localZipFile = targetZipFile;
+        if (!localZipFile.exists()) {
+            localZipFile = downloadZip(targetZipFile);
+        }
+        try {
+            loadFromZip(localZipFile);
+        } catch (IOException corrupt) {
+            SystemUtils.LOG.warning("Discarding unreadable " + localZipFile + ": " + corrupt.getMessage());
+            if (!localZipFile.delete()) {
+                throw corrupt;
             }
+            loadFromZip(downloadZip(targetZipFile));
         }
+    }
 
+    /** Package-private constructor for testing with a local grid zip. */
+    EarthGravitationalModel96(final File zipFile) throws IOException {
+        loadFromZip(zipFile);
+    }
+
+    private static File downloadZip(final File targetZipFile) throws IOException {
+        final URL remoteURL = new URL(remoteHTTP.endsWith("/") ? remoteHTTP : remoteHTTP + '/');
+        final File downloaded = DownloadableContentImpl.getRemoteHttpFile(remoteURL, targetZipFile);
+        if (downloaded == null) {
+            throw new IOException("Unable to download " + remoteURL + ZIPNAME + " to " + targetZipFile);
+        }
+        return downloaded;
+    }
+
+    private void loadFromZip(final File localZipFile) throws IOException {
         try (final ZipFile zipFile = new ZipFile(localZipFile)) {
             final ZipEntry entry = zipFile.getEntry(NAME);
-            try (final InputStream inputStream = zipFile.getInputStream(entry)) {
-
-                try (final BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
-                    // read data from file and save them in 2-D array
-                    StringTokenizer st;
-                    int rowIdx = 0;
-                    int colIdx = 0;
-
-                    final int numLatLinesToSkip = 0;
-                    final int numCharInHeader = NUM_CHAR_PER_NORMAL_LINE + NUM_CHAR_PER_EMPTY_LINE;
-                    final int numCharInEachLatLine = NUM_OF_BLOCKS_PER_LAT * BLOCK_HEIGHT * NUM_CHAR_PER_NORMAL_LINE +
-                            (NUM_OF_BLOCKS_PER_LAT + 1) * NUM_CHAR_PER_EMPTY_LINE +
-                            NUM_CHAR_PER_SHORT_LINE;
-
-                    final int totalCharToSkip = numCharInHeader + numCharInEachLatLine * numLatLinesToSkip;
-                    reader.skip(totalCharToSkip);
-
-                    // get the lat lines from 90 deg to -90 deg 45 min
-                    final int numLinesInEachLatLine = NUM_OF_BLOCKS_PER_LAT * (BLOCK_HEIGHT + 1) + 2;
-                    final int numLinesToRead = NUM_LATS * numLinesInEachLatLine;
-                    int linesRead = 0;
-                    for (int i = 0; i < numLinesToRead - 1; i++) { // -1 because the last line read from file is null
-
-                        final String line = reader.readLine();
-                        linesRead++;
-                        if (!line.isEmpty()) {
-                            st = new StringTokenizer(line);
-                            final int numCols = st.countTokens();
-                            for (int j = 0; j < numCols; j++) {
-                                egm[rowIdx][colIdx] = Float.parseFloat(st.nextToken());
-                                colIdx++;
-                            }
+            if (entry == null) {
+                throw new IOException(localZipFile + " does not contain " + NAME);
+            }
+            try (final InputStream inputStream = zipFile.getInputStream(entry);
+                 final BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
+                // Skip header line ("-90.000 90.000 0.000 360.000 0.250 0.250")
+                final String header = reader.readLine();
+                if (header == null) {
+                    throw new IOException("Empty EGM96 grid file: " + NAME);
+                }
+                int rowIdx = 0;
+                int colIdx = 0;
+                String line;
+                while (rowIdx < NUM_LATS && (line = reader.readLine()) != null) {
+                    if (line.isEmpty()) {
+                        continue;
+                    }
+                    final StringTokenizer st = new StringTokenizer(line);
+                    while (st.hasMoreTokens()) {
+                        if (rowIdx >= NUM_LATS) {
+                            throw new IOException("Too many values in EGM96 grid file: " + NAME);
                         }
-
-                        if (linesRead % numLinesInEachLatLine == 0) {
-                            rowIdx++;
+                        egm[rowIdx][colIdx] = Float.parseFloat(st.nextToken());
+                        colIdx++;
+                        if (colIdx == NUM_LONS) {
                             colIdx = 0;
+                            rowIdx++;
                         }
                     }
                 }
+                if (rowIdx != NUM_LATS || colIdx != 0) {
+                    throw new IOException("Truncated EGM96 grid file: read " + rowIdx + " rows, " + colIdx + " cols");
+                }
+            } catch (NumberFormatException e) {
+                throw new IOException("Malformed number in EGM96 grid file " + NAME + ": " + e.getMessage(), e);
             }
         }
     }
@@ -172,28 +202,22 @@ public final class EarthGravitationalModel96 implements GeoidModel {
 
     @Override
     public float getEGM(final double lat, final double lon, final double[][] v) {
+        final double r = (90.0 - lat) / 0.25;
+        final double c = lon / 0.25;
 
-        final double r = (90 - lat) / 0.25;
-        final double c = (lon < 0 ? lon + 360 : lon) / 0.25;
+        final int r0 = (int) Math.floor(r) - 1;
+        final int c0 = (int) Math.floor(c) - 1;
 
-        final int r0 = Math.max(((int) r - 1), 0);
-        int c0 = Math.max(((int) c - 1), 0);
-
-        int ci1 = c0 + 1;
-        int ci2 = c0 + 2;
-        int ci3 = c0 + 3;
-        if (ci3 > MAX_LONS) {
-            c0 = Math.min(c0, MAX_LONS);
-            ci1 = Math.min(ci1, MAX_LONS);
-            ci2 = Math.min(ci2, MAX_LONS);
-            ci3 = Math.min(ci3, MAX_LONS);
-        }
+        final int ci0 = Math.floorMod(c0, PERIOD_LONS);
+        final int ci1 = Math.floorMod(c0 + 1, PERIOD_LONS);
+        final int ci2 = Math.floorMod(c0 + 2, PERIOD_LONS);
+        final int ci3 = Math.floorMod(c0 + 3, PERIOD_LONS);
 
         for (int i = 0; i < 4; i++) {
-            final int ri = r0 + i > MAX_LATS ? MAX_LATS : r0 + i;
+            final int ri = Math.min(Math.max(r0 + i, 0), MAX_LATS);
 
-            //unrolled loop
-            v[i][0] = egm[ri][c0];
+            // unrolled loop
+            v[i][0] = egm[ri][ci0];
             v[i][1] = egm[ri][ci1];
             v[i][2] = egm[ri][ci2];
             v[i][3] = egm[ri][ci3];

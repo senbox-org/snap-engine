@@ -23,7 +23,6 @@ import org.esa.snap.engine_utilities.util.Settings;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.concurrent.CancellationException;
 
 /**
  * Holds information about a dem file.
@@ -33,12 +32,14 @@ public final class SRTM3GeoTiffFile extends ElevationFile {
     private final SRTM3GeoTiffElevationModel demModel;
 
     private static final String remoteHTTP1 = "https://download.esa.int/step/auxdata/dem/SRTM90/tiff/";
-    private static final String remoteHTTP2 = "http://skywatch-auxdata.s3-us-west-2.amazonaws.com/dem/SRTM90/tiff/";
-    
+    // This S3 mirror answers 403 for every existing tile, so it can never deliver one.
+    private static final String UNUSABLE_MIRROR = "skywatch-auxdata.s3-us-west-2.amazonaws.com/dem/SRTM90/tiff";
+
     private static String remoteHTTP = Settings.instance().get("DEM.srtm3GeoTiffDEM_HTTP", remoteHTTP1);
     static {
         // if old property files still contain old bucket
-        if(remoteHTTP.startsWith("http://srtm.csi.cgiar.org") || remoteHTTP.startsWith("http://cgiar-csi-srtm")) {
+        if (remoteHTTP.startsWith("http://srtm.csi.cgiar.org") || remoteHTTP.startsWith("http://cgiar-csi-srtm")
+                || remoteHTTP.contains(UNUSABLE_MIRROR)) {
             remoteHTTP = remoteHTTP1;
         }
     }
@@ -54,23 +55,11 @@ public final class SRTM3GeoTiffFile extends ElevationFile {
         return tile;
     }
 
-    protected Boolean getRemoteFile() {
-        try {
-            boolean found = getRemoteHttpFile(remoteHTTP);
-            if(!found) {
-                found = getRemoteHttpFile(remoteHTTP1);
-            }
-            return found;
-        } catch (CancellationException e) {
-            throw e;
-        } catch (Exception e) {
-            try {
-                return getRemoteHttpFile(remoteHTTP1);
-            } catch (CancellationException e2) {
-                throw e2;
-            } catch (Exception e2) {
-                return false;
-            }
-        }
+    /**
+     * Downloads the tile from the configured server. Failures propagate as IOException so that
+     * {@link ElevationFile} applies its bounded retry/backoff policy; a 404 marks the tile absent.
+     */
+    protected Boolean getRemoteFile() throws IOException {
+        return getRemoteHttpFile(remoteHTTP);
     }
 }

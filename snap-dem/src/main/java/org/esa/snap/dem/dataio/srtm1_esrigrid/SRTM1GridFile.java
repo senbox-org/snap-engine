@@ -42,6 +42,7 @@ public final class SRTM1GridFile extends ElevationFile {
     }
 
     protected Boolean getRemoteFile() throws IOException {
+        remoteFileExists = false;
         return false;
     }
 }

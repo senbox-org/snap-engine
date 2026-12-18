@@ -36,6 +36,7 @@ public class ACE2_5MinReaderPlugIn implements ProductReaderPlugIn {
     private static final Class[] INPUT_TYPES = new Class[]{
             String.class,
             File.class,
+            Path.class,
     };
     private static final String DESCRIPTION = "ACE2 Data Product Tile";
 
@@ -48,8 +49,8 @@ public class ACE2_5MinReaderPlugIn implements ProductReaderPlugIn {
      */
     public DecodeQualification getDecodeQualification(final Object input) {
         final Path path = ReaderUtils.getPathFromInput(input);
-        if (path != null) {
-            final String fileName = path.getFileName().toString().toUpperCase();
+        if (path != null && path.getFileName() != null) {
+            final String fileName = path.getFileName().toString().toUpperCase(Locale.ROOT);
             if (fileName.endsWith(".ACE2")) {
                 return DecodeQualification.INTENDED;
             }

@@ -311,6 +311,26 @@ public class EarthGravitationalModel2008Test {
         assertEquals("loaded: no further downloads", 2, calls.get());
     }
 
+    /** A grid that never loads is not downloaded again every interval for as long as SNAP runs. */
+    @Test
+    public void testFailedLoadIsGivenUpAfterMaxAttempts() throws IOException {
+        final AtomicInteger calls = new AtomicInteger();
+        EarthGravitationalModel2008.resetForTests(tmp.newFolder(), target -> {
+            calls.incrementAndGet();
+            throw new IOException("offline");
+        });
+        EarthGravitationalModel2008.retryIntervalMs = 0;     // every call is past the interval
+        for (int i = 0; i < 20; i++) {
+            try {
+                EarthGravitationalModel2008.instance();
+                fail("the grid cannot load");
+            } catch (IOException expected) {
+                // as expected
+            }
+        }
+        assertEquals(EarthGravitationalModel2008.MAX_LOAD_ATTEMPTS, calls.get());
+    }
+
     @Test
     public void testInstanceLoadsTheFetchedGridOnce() throws IOException {
         final AtomicInteger calls = new AtomicInteger();

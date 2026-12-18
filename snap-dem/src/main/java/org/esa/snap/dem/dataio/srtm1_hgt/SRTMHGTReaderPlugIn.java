@@ -31,7 +31,7 @@ import java.util.Locale;
 public class SRTMHGTReaderPlugIn implements ProductReaderPlugIn {
 
     public final static String[] FORMAT_NAMES = {"HGT"};
-    private final static String[] FORMAT_FILE_EXTENSIONS = {"hgt","hgt.zip"};
+    private final static String[] FORMAT_FILE_EXTENSIONS = {".hgt", ".hgt.zip"};
     private final static String PLUGIN_DESCRIPTION = "SRTM Height";
     private final Class[] VALID_INPUT_TYPES = new Class[]{Path.class, File.class, String.class};
 
@@ -45,8 +45,8 @@ public class SRTMHGTReaderPlugIn implements ProductReaderPlugIn {
     public DecodeQualification getDecodeQualification(final Object input) {
 
         final Path path = ReaderUtils.getPathFromInput(input);
-        if (path != null) {
-            String name = path.getFileName().toString().toLowerCase();
+        if (path != null && path.getFileName() != null) {
+            String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
             for (String prodExt : FORMAT_FILE_EXTENSIONS) {
                 if (name.endsWith(prodExt)) {
                     return DecodeQualification.INTENDED;
@@ -136,8 +136,8 @@ public class SRTMHGTReaderPlugIn implements ProductReaderPlugIn {
                 if (file.isDirectory()) {
                     return true;
                 }
-                String name = file.getName().toLowerCase();
-                if(name.endsWith(FORMAT_FILE_EXTENSIONS[0]) || name.endsWith(FORMAT_FILE_EXTENSIONS[1])) {
+                String name = file.getName().toLowerCase(Locale.ROOT);
+                if (name.endsWith(FORMAT_FILE_EXTENSIONS[0]) || name.endsWith(FORMAT_FILE_EXTENSIONS[1])) {
                     return true;
                 }
             }

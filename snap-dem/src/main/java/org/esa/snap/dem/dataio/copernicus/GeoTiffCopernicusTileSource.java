@@ -17,16 +17,27 @@ public final class GeoTiffCopernicusTileSource implements CopernicusTileSource {
 
 
     public GeoTiffCopernicusTileSource(final File file) throws IOException {
-        reader = new GeoTiffImageReader(file);
-        width = reader.getImageWidth();
-        height = reader.getImageHeight();
-        final int tileHeight = reader.getTileHeight();
-        // A reader reporting 0 or 1 row is telling us it does not know the layout - a strip-per-row
-        // file reports 1, and GeoTiffImageReader.computePreferredTiling treats tileHeight <= 1 as
-        // bad tiling too. Passing that on would be worse than saying nothing: every block height is
-        // a whole multiple of 1, so alignment silently becomes a no-op and unaligned reads get
-        // through. Fall back to the contract's "report the full image height".
-        preferredBlockHeight = tileHeight > 1 ? Math.min(tileHeight, height) : height;
+        GeoTiffImageReader opened = null;
+        try {
+            opened = new GeoTiffImageReader(file);
+            width = opened.getImageWidth();
+            height = opened.getImageHeight();
+            final int tileHeight = opened.getTileHeight();
+            // A reader reporting 0 or 1 row is telling us it does not know the layout - a strip-per-row
+            // file reports 1, and GeoTiffImageReader.computePreferredTiling treats tileHeight <= 1 as
+            // bad tiling too. Passing that on would be worse than saying nothing: every block height is
+            // a whole multiple of 1, so alignment silently becomes a no-op and unaligned reads get
+            // through. Fall back to the contract's "report the full image height".
+            preferredBlockHeight = tileHeight > 1 ? Math.min(tileHeight, height) : height;
+            reader = opened;
+            opened = null;
+        } catch (IllegalStateException e) {
+            throw new IOException("Unable to open GeoTIFF " + file + ": " + e.getMessage(), e);
+        } finally {
+            if (opened != null) {
+                opened.close();
+            }
+        }
     }
 
     @Override
@@ -46,16 +57,14 @@ public final class GeoTiffCopernicusTileSource implements CopernicusTileSource {
 
     @Override
     public float[] readRows(final int y, final int rowCount) throws IOException {
-        final Raster raster = reader.readRect(false, 0, y, 1, 1, 0, y, width, rowCount);
-        final float[] samples = new float[width * rowCount];
-        final int minX = raster.getMinX();
-        final int minY = raster.getMinY();
-        int index = 0;
-        for (int row = 0; row < rowCount; row++) {
-            for (int x = 0; x < width; x++) {
-                samples[index++] = raster.getSampleFloat(minX + x, minY + row, 0);
-            }
+        final Raster raster;
+        try {
+            raster = reader.readRect(false, 0, y, 1, 1, 0, y, width, rowCount);
+        } catch (IllegalStateException e) {
+            throw new IOException("Unable to read rows " + y + ".." + (y + rowCount - 1) + ": " + e.getMessage(), e);
         }
+        final float[] samples = new float[width * rowCount];
+        raster.getSamples(raster.getMinX(), raster.getMinY(), width, rowCount, 0, samples);
         return samples;
     }
 

@@ -3,8 +3,10 @@ OpenIDE-Module-Specification-Version: ${snap.nbmSpecVersion}
 OpenIDE-Module-Implementation-Version: ${snap.nbmImplVersion}
 AutoUpdate-Show-In-Client: false
 AutoUpdate-Essential-Module: true
-OpenIDE-Module-Java-Dependencies: Java > 11
+OpenIDE-Module-Java-Dependencies: Java > 21
 OpenIDE-Module-Display-Category: SNAP Core
-OpenIDE-Module-Long-Description: <p>Digital Elevation Models</p><p><b>Vendor:</b> Array Systems Computing Inc</p><p>
- <b>Contact address:</b> 1120 Finch Ave W. Toronto (Canada)</p><p><b>Copyright:</b> (C) 2015 by Array Systems Computing Inc</p><p><b>
- Vendor:</b> Array Systems Computing Inc</p><p><b>License:</b> http://www.gnu.org/licenses/gpl.html</p>
+OpenIDE-Module-Long-Description: <p>Digital Elevation Models</p><p><b>Ve
+ ndor:</b> Array Systems Computing Inc</p><p><b>Contact address:</b> 112
+ 0 Finch Ave W. Toronto (Canada)</p><p><b>Copyright:</b> (C) 2015 by Arr
+ ay Systems Computing Inc</p><p><b>License:</b> http://www.gnu.org/licen
+ ses/gpl.html</p>

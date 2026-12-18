@@ -28,6 +28,7 @@ import org.esa.snap.core.dataop.resamp.Resampling;
 import org.esa.snap.core.dataop.resamp.ResamplingFactory;
 import org.esa.snap.core.gpf.Tile;
 import org.esa.snap.core.gpf.OperatorException;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.dem.dataio.copernicus.CopernicusElevationModel;
 import org.esa.snap.dem.dataio.copernicus.copernicus30m.Copernicus30mElevationModelDescriptor;
 import org.esa.snap.dem.dataio.copernicus.copernicus90m.Copernicus90mElevationModelDescriptor;
@@ -81,11 +82,11 @@ public class DEMFactory {
     }
 
     public static String[] getDEMNameList() {
-        return demNameList;
+        return demNameList.clone();
     }
 
     public static String[] getDEMResamplingMethods() {
-        return demResamplingList;
+        return demResamplingList.clone();
     }
 
     public static String getProperDEMName(String name) {
@@ -93,14 +94,20 @@ public class DEMFactory {
     }
 
     public static ElevationModel createElevationModel(final String demName, String demResamplingMethod) throws IOException {
+        if (demName == null || demName.isEmpty()) {
+            throw new IOException("DEM name is not specified.");
+        }
+        if (demResamplingMethod == null || demResamplingMethod.isEmpty()) {
+            throw new OperatorException("DEM resampling method is not specified.");
+        }
 
         final ElevationModelDescriptor demDescriptor = getDemDescriptor(demName);
 
         Resampling resampleMethod = null;
         if (!demResamplingMethod.equals(DELAUNAY_INTERPOLATION)) {              // resampling not actual used for Delaunay
             resampleMethod = ResamplingFactory.createResampling(demResamplingMethod);
-            if(resampleMethod == null) {
-                throw new OperatorException("Resampling method "+ demResamplingMethod + " is invalid");
+            if (resampleMethod == null) {
+                throw new OperatorException("Resampling method " + demResamplingMethod + " is invalid");
             }
         }
 
@@ -117,15 +124,24 @@ public class DEMFactory {
     }
 
     public static void validateDEM(final String demName, final Product srcProduct) throws IOException {
+        if (demName == null || srcProduct == null) {
+            return;
+        }
         // check if outside dem area
         if (demName.contains("SRTM")) {
             final GeoCoding geocoding = srcProduct.getSceneGeoCoding();
+            if (geocoding == null) {
+                throw new IOException("Source product has no geocoding.");
+            }
             final int w = srcProduct.getSceneRasterWidth();
             final int h = srcProduct.getSceneRasterHeight();
+            if (w <= 0 || h <= 0) {
+                return;
+            }
             final GeoPos geo1 = geocoding.getGeoPos(new PixelPos(0, 0), null);
-            final GeoPos geo2 = geocoding.getGeoPos(new PixelPos(w-1, 0), null);
-            final GeoPos geo3 = geocoding.getGeoPos(new PixelPos(w-1, h-1), null);
-            final GeoPos geo4 = geocoding.getGeoPos(new PixelPos(0, h-1), null);
+            final GeoPos geo2 = geocoding.getGeoPos(new PixelPos(w - 1, 0), null);
+            final GeoPos geo3 = geocoding.getGeoPos(new PixelPos(w - 1, h - 1), null);
+            final GeoPos geo4 = geocoding.getGeoPos(new PixelPos(0, h - 1), null);
 
             if ((geo1.getLat() > 60 && geo2.getLat() > 60 && geo3.getLat() > 60 && geo4.getLat() > 60) ||
                     (geo1.getLat() < -60 && geo2.getLat() < -60 && geo3.getLat() < -60 && geo4.getLat() < -60)) {
@@ -179,19 +195,22 @@ public class DEMFactory {
     }
 
     private static Dimension getElevationTileSize(final Product product, final int configuredSize, final double maxDegrees) {
-        int tileWidth = Math.min(configuredSize, product.getSceneRasterWidth());
-        int tileHeight = Math.min(configuredSize, product.getSceneRasterHeight());
+        final int width = product.getSceneRasterWidth();
+        final int height = product.getSceneRasterHeight();
+        int tileWidth = Math.max(1, Math.min(configuredSize, width));
+        int tileHeight = Math.max(1, Math.min(configuredSize, height));
 
         final GeoCoding geoCoding = product.getSceneGeoCoding();
-        if (geoCoding != null && maxDegrees > 0.0) {
-            final int width = product.getSceneRasterWidth();
-            final int height = product.getSceneRasterHeight();
+        if (geoCoding != null && maxDegrees > 0.0 && width > 1 && height > 1) {
             final GeoPos upperLeft = geoCoding.getGeoPos(new PixelPos(0, 0), null);
+            final GeoPos upperMid = geoCoding.getGeoPos(new PixelPos((width - 1) * 0.5, 0), null);
             final GeoPos upperRight = geoCoding.getGeoPos(new PixelPos(width - 1, 0), null);
             final GeoPos lowerLeft = geoCoding.getGeoPos(new PixelPos(0, height - 1), null);
 
-            final double lonDegreesPerPixel = normalizedLonDistance(upperLeft.lon, upperRight.lon) / Math.max(1, width - 1);
-            final double latDegreesPerPixel = Math.abs(upperLeft.lat - lowerLeft.lat) / Math.max(1, height - 1);
+            final double lonSpan = normalizedLonDistance(upperLeft.lon, upperMid.lon)
+                    + normalizedLonDistance(upperMid.lon, upperRight.lon);
+            final double lonDegreesPerPixel = lonSpan / (width - 1);
+            final double latDegreesPerPixel = Math.abs(upperLeft.lat - lowerLeft.lat) / (height - 1);
             if (lonDegreesPerPixel > 0.0 && !Double.isNaN(lonDegreesPerPixel)) {
                 tileWidth = Math.max(1, Math.min(tileWidth, (int) Math.floor(maxDegrees / lonDegreesPerPixel)));
             }
@@ -221,9 +240,19 @@ public class DEMFactory {
                                             final TileGeoreferencing tileGeoRef, final Tile targetTile,
                                             final boolean nodataValueAtSea,
                                             final ProgressMonitor progressMonitor) throws Exception {
+        return fillElevationTile(dem, demNoDataValue, tileGeoRef, targetTile, targetTile.getRectangle(),
+                                 nodataValueAtSea, progressMonitor);
+    }
+
+    public static boolean fillElevationTile(final ElevationModel dem, final double demNoDataValue,
+                                            final TileGeoreferencing tileGeoRef, final Tile targetTile,
+                                            final Rectangle computeRectangle,
+                                            final boolean nodataValueAtSea,
+                                            final ProgressMonitor progressMonitor) throws Exception {
+        ensureComputeRectangleWithinDataRectangle(targetTile.getRectangle(), computeRectangle);
         final ProductData targetData = targetTile.getDataBuffer();
         final TileIndex targetIndex = new TileIndex(targetTile);
-        return fillElevation(dem, demNoDataValue, tileGeoRef::getGeoPos, targetTile.getRectangle(), nodataValueAtSea,
+        return fillElevation(dem, demNoDataValue, tileGeoRef::getGeoPos, computeRectangle, nodataValueAtSea,
                              progressMonitor, new ElevationWriter() {
                     @Override
                     public void beginRow(int y) {
@@ -290,10 +319,13 @@ public class DEMFactory {
 
     private static void ensureComputeRectangleWithinDataRectangle(final Rectangle dataRectangle,
                                                                   final Rectangle computeRectangle) {
-        if (computeRectangle.x < dataRectangle.x ||
+        if (dataRectangle == null || computeRectangle == null ||
+                computeRectangle.width < 0 || computeRectangle.height < 0 ||
+                dataRectangle.width < 0 || dataRectangle.height < 0 ||
+                computeRectangle.x < dataRectangle.x ||
                 computeRectangle.y < dataRectangle.y ||
-                computeRectangle.x + computeRectangle.width > dataRectangle.x + dataRectangle.width ||
-                computeRectangle.y + computeRectangle.height > dataRectangle.y + dataRectangle.height) {
+                (long) computeRectangle.x + computeRectangle.width > (long) dataRectangle.x + dataRectangle.width ||
+                (long) computeRectangle.y + computeRectangle.height > (long) dataRectangle.y + dataRectangle.height) {
             throw new IllegalArgumentException("computeRectangle must be contained in dataRectangle");
         }
     }
@@ -320,12 +352,17 @@ public class DEMFactory {
                         ProgressMonitorContext.checkCanceled(progressMonitor);
                     }
                     geoPosProvider.getGeoPos(x, y, geoPos);
-                    double alt = dem.getElevation(geoPos);
-                    if (isNoData(alt, noDataBits) && !nodataValueAtSea) {
-                        if (geoid == null) {
-                            geoid = getGeoidModel(dem);
+                    double alt;
+                    if (!geoPos.isValid()) {
+                        alt = demNoDataValue;
+                    } else {
+                        alt = dem.getElevation(geoPos);
+                        if (isNoData(alt, noDataBits) && !nodataValueAtSea) {
+                            if (geoid == null) {
+                                geoid = getGeoidModel(dem);
+                            }
+                            alt = geoid.getEGM(geoPos.lat, geoPos.lon, egmWorkspace);
                         }
-                        alt = geoid.getEGM(geoPos.lat, geoPos.lon, egmWorkspace);
                     }
                     if (!valid && !isNoData(alt, noDataBits)) {
                         valid = true;
@@ -337,6 +374,7 @@ public class DEMFactory {
         } catch (CancellationException e) {
             throw e;
         } catch (Exception e) {
+            SystemUtils.LOG.warning("Failed to fill elevation tile " + targetRectangle + ": " + e);
             fillElevationNoData(targetRectangle, writer, demNoDataValue, progressMonitor);
             return false;
         }
@@ -441,23 +479,17 @@ public class DEMFactory {
                         ProgressMonitorContext.checkCanceled(progressMonitor);
                     }
                     tileGeoRef.getGeoPos(x, y, geoPos);
-                /*if(!geoPos.isValid()) {
-                    localDEM[yy][x - x0 + 1] = demNoDataValue;
-                    continue;
-                }
-                if (geoPos.lon > 180) {
-                    geoPos.lon -= 360;
-                } else if (geoPos.lon < -180) {
-                    geoPos.lon += 360;
-                }    */
+                    if (!geoPos.isValid()) {
+                        alt = demNoDataValue;
+                    } else {
+                        alt = dem.getElevation(geoPos);
 
-                    alt = dem.getElevation(geoPos);
-
-                    if (isNoData(alt, noDataBits) && !nodataValueAtSea) {
-                        if (geoid == null) {
-                            geoid = getGeoidModel(dem);
+                        if (isNoData(alt, noDataBits) && !nodataValueAtSea) {
+                            if (geoid == null) {
+                                geoid = getGeoidModel(dem);
+                            }
+                            alt = geoid.getEGM(geoPos.lat, geoPos.lon, v);
                         }
-                        alt = geoid.getEGM(geoPos.lat, geoPos.lon, v);
                     }
 
                     if (!valid && !isNoData(alt, noDataBits)) {
@@ -471,6 +503,8 @@ public class DEMFactory {
         } catch (CancellationException e) {
             throw e;
         } catch (Exception e) {
+            SystemUtils.LOG.warning("Failed to get local DEM at (" + x0 + "," + y0 + "," + tileWidth + "," + tileHeight + "): " + e);
+            fillDEM(localDEM, demNoDataValue);
             return false;
         }
     }
@@ -650,7 +684,10 @@ public class DEMFactory {
 
     private static ElevationModelDescriptor getDemDescriptor(String demName) throws IOException {
         final ElevationModelRegistry elevationModelRegistry = ElevationModelRegistry.getInstance();
-        final ElevationModelDescriptor demDescriptor = elevationModelRegistry.getDescriptor(demName);
+        ElevationModelDescriptor demDescriptor = elevationModelRegistry.getDescriptor(demName);
+        if (demDescriptor == null && demName.contains(AUTODEM)) {
+            demDescriptor = elevationModelRegistry.getDescriptor(getProperDEMName(demName));
+        }
         if (demDescriptor == null) {
             throw new IOException("The DEM '" + demName + "' is not supported.");
         }

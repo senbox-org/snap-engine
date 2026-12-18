@@ -15,31 +15,42 @@
  */
 package org.esa.snap.dem.dataio.srtm1_hgt;
 
+import org.esa.snap.core.datamodel.GeoCoding;
 import org.esa.snap.core.datamodel.GeoPos;
+import org.esa.snap.core.datamodel.PixelPos;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.dataop.dem.BaseElevationTile;
 import org.esa.snap.dem.dataio.EarthGravitationalModel96;
-import org.esa.snap.engine_utilities.gpf.TileGeoreferencing;
 
 import java.io.IOException;
 
 public final class SRTM1HgtElevationTile extends BaseElevationTile {
 
-    private final EarthGravitationalModel96 egm;
-
     public SRTM1HgtElevationTile(final SRTM1HgtElevationModel dem, final Product product) throws IOException {
         super(dem, product);
-        egm = EarthGravitationalModel96.instance();
     }
 
     protected void addGravitationalModel(final int index, final float[] line) throws Exception {
+        final Product p = product;
+        if (p == null) {
+            return;
+        }
+        final GeoCoding gc = p.getSceneGeoCoding();
+        if (gc == null) {
+            return;
+        }
+        final EarthGravitationalModel96 egm = EarthGravitationalModel96.instance();
         final GeoPos geoPos = new GeoPos();
-        final TileGeoreferencing tileGeoRef = new TileGeoreferencing(product, 0, index, line.length, 1);
-        final double[][] v = new double[4][4];
+        final PixelPos pixelPos = new PixelPos();
+        final double yCenter = index + 0.5;
         for (int i = 0; i < line.length; i++) {
-            if (line[i] != noDataValue) {
-                tileGeoRef.getGeoPos(i, index, geoPos);
-                line[i] += egm.getEGM(geoPos.lat, geoPos.lon, v);
+            final float h = line[i];
+            if (!Float.isNaN(h) && h != noDataValue) {
+                pixelPos.setLocation(i + 0.5, yCenter);
+                gc.getGeoPos(pixelPos, geoPos);
+                if (geoPos.isValid()) {
+                    line[i] = h + egm.getEGM(geoPos.lat, geoPos.lon);
+                }
             }
         }
     }

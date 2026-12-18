@@ -27,13 +27,16 @@ import static org.junit.Assert.*;
 public class TestDescriptorLoadedAsService {
 
     @Test
-    public void testACEDescriptorIsLoaded() {
+    public void testAllDescriptorsAreLoaded() {
         checkDescriptorIsLoaded("ACE30");
-    }
-
-    @Test
-    public void testSRTM3DescriptorIsLoaded() {
+        checkDescriptorIsLoaded("ACE2_5Min");
+        checkDescriptorIsLoaded("CDEM");
         checkDescriptorIsLoaded("SRTM 3Sec");
+        checkDescriptorIsLoaded("SRTM 1Sec Grid");
+        checkDescriptorIsLoaded("SRTM 1Sec HGT");
+        checkDescriptorIsLoaded("ASTER 1sec GDEM");
+        checkDescriptorIsLoaded("Copernicus 90m Global DEM");
+        checkDescriptorIsLoaded("Copernicus 30m Global DEM");
     }
 
     private static void checkDescriptorIsLoaded(String name) {

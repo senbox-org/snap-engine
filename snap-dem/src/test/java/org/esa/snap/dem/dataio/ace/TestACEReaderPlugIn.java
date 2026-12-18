@@ -22,6 +22,7 @@ import org.junit.Test;
 import java.io.File;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.nio.file.Path;
 
 import static org.junit.Assert.*;
 
@@ -83,9 +84,10 @@ public class TestACEReaderPlugIn {
     public void testGetInputTypes() {
         final Class[] inputTypes = _plugIn.getInputTypes();
         assertNotNull(inputTypes);
-        assertTrue(inputTypes.length == 2);
+        assertEquals(3, inputTypes.length);
         assertEquals(String.class, inputTypes[0]);
         assertEquals(File.class, inputTypes[1]);
+        assertEquals(Path.class, inputTypes[2]);
     }
 
     @Test

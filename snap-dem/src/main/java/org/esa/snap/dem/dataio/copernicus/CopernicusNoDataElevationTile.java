@@ -5,7 +5,7 @@ import org.esa.snap.core.dataop.dem.ElevationTile;
 public class CopernicusNoDataElevationTile implements ElevationTile {
 
     private final float noDataValue;
-    private boolean disposed;
+    private volatile boolean disposed;
 
     public CopernicusNoDataElevationTile(float noDataValue) {
         this.noDataValue = noDataValue;
