@@ -39,6 +39,22 @@ import static org.junit.Assert.*;
 public class VirtualDirTgzTest {
 
     @Test
+    @STTM("SNAP-4408")
+    public void rejectsEntryOutsideExtractionDirectory() throws IOException {
+        Path parent = Files.createTempDirectory("tar-test");
+        Path tar = createTarFile("archive", "../outside", "hello");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            File root = Files.createDirectory(parent.resolve("extract")).toFile();
+            assertThrows(IOException.class, () -> dir.ensureUnpacked(root));
+            assertFalse(Files.exists(parent.resolve("outside")));
+        } finally {
+            Files.deleteIfExists(tar);
+            Files.deleteIfExists(parent.resolve("outside"));
+            Files.deleteIfExists(parent);
+        }
+    }
+
+    @Test
     public void testIsTgz() {
         assertFalse(VirtualDirTgz.isTgz("xxxxx.nc.gz"));
         assertFalse(VirtualDirTgz.isTgz("xxxxx.ppt.gz"));

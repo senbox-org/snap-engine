@@ -16,6 +16,7 @@
 
 package com.bc.ceres.core.runtime.internal;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import com.bc.ceres.core.Assert;
 import com.bc.ceres.core.ProgressMonitor;
 import com.bc.ceres.core.CoreException;
@@ -168,7 +169,7 @@ public class ModuleLoader {
 
     private File unpack(File archiveFile, boolean isNative, ProgressMonitor pm) throws IOException, CanceledException {
         String dirName = IOHelper.getBaseName(archiveFile);
-        File moduleDir = new File(archiveFile.getParent(), dirName);
+        File moduleDir = ArchivePathValidator.resolveChild(archiveFile.getAbsoluteFile().getParentFile().toPath(), dirName).toFile();
 
         List<String> installedFiles = IOHelper.unpack(archiveFile, moduleDir, isNative, pm);
 

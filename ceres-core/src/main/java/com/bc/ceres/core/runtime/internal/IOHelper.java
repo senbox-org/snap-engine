@@ -16,6 +16,7 @@
 
 package com.bc.ceres.core.runtime.internal;
 
+import com.bc.ceres.util.ArchivePathValidator;
 import com.bc.ceres.core.CanceledException;
 import com.bc.ceres.core.ProgressMonitor;
 import com.bc.ceres.core.SubProgressMonitor;
@@ -160,7 +161,7 @@ public class IOHelper {
 
                 if (platform != null && Platform.isAnyPlatformDir(entryName)) {
                     if (platform.isPlatformDir(entryName)) {
-                        targetFile = new File(targetDir, platform.truncatePlatformDir(entryName));
+                        targetFile = ArchivePathValidator.resolve(targetDir.toPath(), platform.truncatePlatformDir(entryName)).toFile();
                         logger.info(MessageFormat.format("Archive [{0}]: Unpacking platform dependent entry [{1}]",
                                                          sourceZipFile, entryName));
                     } else {
@@ -169,7 +170,7 @@ public class IOHelper {
                                                          sourceZipFile, entryName));
                     }
                 } else {
-                    targetFile = new File(targetDir, entryName);
+                    targetFile = ArchivePathValidator.resolve(targetDir.toPath(), entryName).toFile();
                 }
 
                 if (targetFile != null) {
