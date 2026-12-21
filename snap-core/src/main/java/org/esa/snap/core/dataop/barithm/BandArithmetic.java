@@ -29,6 +29,7 @@ import org.esa.snap.core.jexp.Term.VectorTerm;
 import org.esa.snap.core.jexp.impl.DefaultNamespace;
 import org.esa.snap.core.jexp.impl.NamespaceImpl;
 import org.esa.snap.core.jexp.impl.ParserImpl;
+import org.esa.snap.core.jexp.impl.TermDecompiler;
 import org.esa.snap.core.jexp.impl.Tokenizer;
 import org.esa.snap.core.jexp.impl.VectorNodeSymbol;
 import org.esa.snap.core.util.Guardian;
@@ -124,6 +125,25 @@ public class BandArithmetic {
             throw new ParseException("Referenced rasters must be of same size");
         }
         return term;
+    }
+
+
+    public static List<String> getScalarExpressions(String expression, Term term) {
+        if (!term.isV()) {
+            return Collections.singletonList(expression);
+        }
+
+        TermDecompiler decompiler = new TermDecompiler();
+        List<String> expressions = new ArrayList<>();
+
+        for (Term component : term.evalV(null)) {
+            expressions.add(decompiler.decompile(component));
+        }
+        return expressions;
+    }
+
+    public static String getTargetBandName(String baseName, Term term, int componentIndex) {
+        return term.isV() ? baseName + "_" + (componentIndex + 1) : baseName;
     }
 
     /**

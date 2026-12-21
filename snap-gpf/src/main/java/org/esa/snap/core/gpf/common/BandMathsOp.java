@@ -52,6 +52,7 @@ import java.awt.Dimension;
 import java.awt.Rectangle;
 import java.text.MessageFormat;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -237,7 +238,7 @@ public class BandMathsOp extends Operator {
             description = "List of variables which can be used within the expressions.")
     private Variable[] variables;
 
-    private Map<Band, BandDescriptor> descriptorMap;
+    private Map<Band, String> expressionMap;
 
 
     public BandMathsOp() {
@@ -271,18 +272,34 @@ public class BandMathsOp extends Operator {
         int width = sourceProducts[0].getSceneRasterWidth();
         int height = sourceProducts[0].getSceneRasterHeight();
         targetProduct = new Product(sourceProducts[0].getName() + "_BandMath", "BandMath", width, height);
-        descriptorMap = new HashMap<>(targetBandDescriptors.length);
+        expressionMap = new HashMap<>(targetBandDescriptors.length);
         for (BandDescriptor bandDescriptor : targetBandDescriptors) {
             Term targetTerm = createTerm(bandDescriptor.expression, true);
-            final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(targetTerm);
-            ensureSingleRasterSize(refRasters);
-            Dimension targetBandDimension = findTargetBandSize(refRasters);
-            final Band targetBand = createBand(bandDescriptor, targetBandDimension);
-            targetProduct.addBand(targetBand);
-            if (refRasters.length > 0) {
-                ProductUtils.copyImageGeometry(refRasters[0], targetBand, true);
+            List<String> expressions = BandArithmetic.getScalarExpressions(bandDescriptor.expression, targetTerm);
+            Term[] components = targetTerm.isV() ? targetTerm.evalV(null) : new Term[]{targetTerm};
+
+            if (StringUtils.isNullOrEmpty(bandDescriptor.name)) {
+                throw new OperatorException("Missing band name.");
             }
-            descriptorMap.put(targetBand, bandDescriptor);
+
+            for (int i = 0; i < components.length; i++) {
+                final RasterDataNode[] refRasters = BandArithmetic.getRefRasters(components[i]);
+                ensureSingleRasterSize(refRasters);
+                Dimension targetBandDimension = findTargetBandSize(refRasters);
+                String name = BandArithmetic.getTargetBandName(bandDescriptor.name, targetTerm, i);
+
+                if (targetProduct.containsRasterDataNode(name)) {
+                    throw new OperatorException("Duplicate target band name: " + name);
+                }
+
+                final Band targetBand = createBand(bandDescriptor, name, targetBandDimension);
+                targetProduct.addBand(targetBand);
+
+                if (refRasters.length > 0) {
+                    ProductUtils.copyImageGeometry(refRasters[0], targetBand, true);
+                }
+                expressionMap.put(targetBand, expressions.get(i));
+            }
         }
 
         ProductUtils.copyMetadata(sourceProducts[0], targetProduct);
@@ -335,7 +352,7 @@ public class BandMathsOp extends Operator {
         Rectangle rect = targetTile.getRectangle();
         // Each tile needs its own Term for storing the symbol data.
         // We don't need the type checking here it is already done before.
-        final Term term = createTerm(descriptorMap.get(band).expression, false);
+        final Term term = createTerm(expressionMap.get(band), false);
         RasterDataSymbol[] refRasterDataSymbols = BandArithmetic.getRefRasterDataSymbols(term);
 
         for (RasterDataSymbol symbol : refRasterDataSymbols) {
@@ -391,14 +408,14 @@ public class BandMathsOp extends Operator {
         }
     }
 
-    private Band createBand(BandDescriptor bandDescriptor, Dimension targetBandDimension) {
+    private Band createBand(BandDescriptor bandDescriptor, String name, Dimension targetBandDimension) {
         if (StringUtils.isNullOrEmpty(bandDescriptor.name)) {
             throw new OperatorException("Missing band name.");
         }
         if (StringUtils.isNullOrEmpty(bandDescriptor.type)) {
             throw new OperatorException(String.format("Missing data type for band %s.", bandDescriptor.name));
         }
-        Band targetBand = new Band(bandDescriptor.name, ProductData.getType(bandDescriptor.type.toLowerCase()),
+        Band targetBand = new Band(name, ProductData.getType(bandDescriptor.type.toLowerCase()),
                 targetBandDimension.width, targetBandDimension.height);
 
         if (StringUtils.isNotNullAndNotEmpty(bandDescriptor.description)) {

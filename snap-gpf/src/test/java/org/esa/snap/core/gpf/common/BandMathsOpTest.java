@@ -28,6 +28,8 @@ import org.esa.snap.core.datamodel.CrsGeoCoding;
 import org.esa.snap.core.datamodel.GeoCoding;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
+import org.esa.snap.core.dataop.barithm.BandMathsVector;
+import org.esa.snap.core.dataop.barithm.BandMathsVectorManager;
 import org.esa.snap.core.gpf.GPF;
 import org.esa.snap.core.gpf.GPFFacadeTest;
 import org.esa.snap.core.gpf.OperatorException;
@@ -39,6 +41,7 @@ import org.geotools.referencing.CRS;
 import org.geotools.referencing.crs.DefaultGeographicCRS;
 import org.junit.Ignore;
 import org.junit.Test;
+import org.mockito.MockedStatic;
 import org.opengis.referencing.FactoryException;
 import org.opengis.referencing.crs.CoordinateReferenceSystem;
 import org.opengis.referencing.operation.TransformException;
@@ -51,9 +54,11 @@ import java.text.ParseException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
 
 import static org.junit.Assert.*;
 import static org.junit.Assert.assertEquals;
+import static org.mockito.Mockito.*;
 
 public class BandMathsOpTest {
 
@@ -547,6 +552,133 @@ public class BandMathsOpTest {
         Exception exception = assertThrows(GraphException.class, ()->new GraphProcessor().executeGraph(graph, ProgressMonitor.NULL));
         assertEquals("[NodeId: bandMathsNode] Could not parse expression: 'null'. Empty expression.", exception.getMessage());
     }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void vectorExpressionCreatesAndComputesSeparateBands() throws Exception {
+        Product source = createTestProduct(4, 4, 0.1);
+        BandMathsOp.BandDescriptor vector = createBandDescription("result", "[band1, band2] * 2", ProductData.TYPESTRING_FLOAT32, "units");
+        BandMathsOp.BandDescriptor scalar = createBandDescription("scalar", "band1 + 3", ProductData.TYPESTRING_FLOAT32, "units");
+        Product target = GPF.createProduct("BandMaths", Map.of("targetBands", new BandMathsOp.BandDescriptor[]{vector, scalar}), source);
+
+        assertArrayEquals(new String[]{"result_1", "result_2", "scalar"}, target.getBandNames());
+
+        for (int i = 0; i < 2; i++) {
+            float[] expected = new float[16];
+            source.getBandAt(i).readPixels(0, 0, 4, 4, expected, ProgressMonitor.NULL);
+
+            for (int j = 0; j < expected.length; j++) {
+                expected[j] *= 2;
+            }
+
+            float[] actual = new float[16];
+            target.getBand("result_" + (i + 1)).readPixels(0, 0, 4, 4, actual, ProgressMonitor.NULL);
+            assertArrayEquals(expected, actual, 1.0e-5f);
+        }
+        assertEquals("[band1, band2] * 2", vector.expression);
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void vectorTargetNameCollisionIsRejected() throws Exception {
+        Product source = createTestProduct(4, 4, 0.1);
+        BandMathsOp.BandDescriptor vector = createBandDescription("result", "[band1, band2]", ProductData.TYPESTRING_FLOAT32, "units");
+        BandMathsOp.BandDescriptor scalar = createBandDescription("result_2", "1", ProductData.TYPESTRING_FLOAT32, "units");
+
+        OperatorException error = assertThrows(OperatorException.class, () -> GPF.createProduct("BandMaths", Map.of("targetBands", new BandMathsOp.BandDescriptor[]{vector, scalar}), source));
+        assertTrue(error.getMessage().contains("result_2"));
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void savedVectorsAreExpandedBeforeComputingTiles() throws Exception {
+        BandMathsVectorManager manager = mock(BandMathsVectorManager.class);
+        when(manager.getAll()).thenReturn(List.of(new BandMathsVector("test_vector", List.of("band1", "band2"))));
+
+        try (MockedStatic<BandMathsVectorManager> provider = mockStatic(BandMathsVectorManager.class)) {
+            provider.when(BandMathsVectorManager::getInstance).thenReturn(manager);
+            Product source = createTestProduct(4, 4, 0.1);
+            BandMathsOp.BandDescriptor vector = createBandDescription("result", "test_vector + 2", ProductData.TYPESTRING_FLOAT32, "units");
+            Product target = GPF.createProduct("BandMaths", Map.of("targetBands", new BandMathsOp.BandDescriptor[]{vector}), source);
+
+            assertNotNull(target.getBand("result_1"));
+            assertNotNull(target.getBand("result_2"));
+
+            float[] values = new float[16];
+            target.getBand("result_1").readPixels(0, 0, 4, 4, values, ProgressMonitor.NULL);
+
+            for (float value : values) {
+                assertEquals(3.0f, value, 0.00001f);
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void vectorComponentsCanReferenceDifferentSourceProducts() throws Exception {
+        Product first = createTestProduct(4, 4, 0.1);
+        Product second = createTestProduct(4, 4, 0.1);
+        BandMathsOp.BandDescriptor vector = createBandDescription("result", "[$sourceProduct.1.band1, $sourceProduct.2.band2] * 2", ProductData.TYPESTRING_FLOAT32, "units");
+        Product target = GPF.createProduct("BandMaths", Map.of("targetBands", new BandMathsOp.BandDescriptor[]{vector}), first, second);
+        float[] expected = new float[16];
+        float[] actual = new float[16];
+        second.getBand("band2").readPixels(0, 0, 4, 4, expected, ProgressMonitor.NULL);
+
+        for (int i = 0; i < expected.length; i++) {
+            expected[i] *= 2;
+        }
+        target.getBand("result_2").readPixels(0, 0, 4, 4, actual, ProgressMonitor.NULL);
+
+        assertArrayEquals(expected, actual, 0.00001f);
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void oneComponentVectorStillUsesNumberedName() throws Exception {
+        Product source = createTestProduct(4, 4, 0.1);
+        BandMathsOp.BandDescriptor vector = createBandDescription("result", "[band1]", ProductData.TYPESTRING_FLOAT32, "units");
+        Product target = GPF.createProduct("BandMaths", Map.of("targetBands", new BandMathsOp.BandDescriptor[]{vector}), source);
+
+        assertArrayEquals(new String[]{"result_1"}, target.getBandNames());
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void vectorComponentsCanUseOperatorVariables() throws Exception {
+        Product source = createTestProduct(4, 4, 0.1);
+        BandMathsOp.BandDescriptor vector = createBandDescription("result", "[band1, band2] * scale", ProductData.TYPESTRING_FLOAT32, "units");
+        BandMathsOp.Variable scale = new BandMathsOp.Variable();
+        scale.name = "scale";
+        scale.type = ProductData.TYPESTRING_FLOAT32;
+        scale.value = "3";
+
+        Product target = GPF.createProduct("BandMaths", Map.of("targetBands", new BandMathsOp.BandDescriptor[]{vector}, "variables", new BandMathsOp.Variable[]{scale}), source);
+        float[] values = new float[16];
+        target.getBand("result_1").readPixels(0, 0, 4, 4, values, ProgressMonitor.NULL);
+
+        for (float value : values) {
+            assertEquals(3.0f, value, 0.00001f);
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4335")
+    public void vectorComponentsCanHaveDifferentRasterSizes() throws Exception {
+        Product source = createTestProduct(4, 4, 0.1);
+        Band small = new Band("small", ProductData.TYPE_FLOAT32, 2, 2);
+        small.setData(ProductData.createInstance(new float[]{1, 2, 3, 4}));
+        source.addBand(small);
+        BandMathsOp.BandDescriptor vector = createBandDescription("result", "[band1, small]", ProductData.TYPESTRING_FLOAT32, "units");
+        Product target = GPF.createProduct("BandMaths", Map.of("targetBands", new BandMathsOp.BandDescriptor[]{vector}), source);
+
+        assertEquals(4, target.getBand("result_1").getRasterWidth());
+        assertEquals(2, target.getBand("result_2").getRasterWidth());
+
+        float[] values = new float[4];
+        target.getBand("result_2").readPixels(0, 0, 2, 2, values, ProgressMonitor.NULL);
+        assertArrayEquals(new float[]{1, 2, 3, 4}, values, 0.00001f);
+    }
+
 
     private static BandMathsOp.BandDescriptor createBandDescription(String bandName, String expression, String type, String unit) {
         return createBandDescription(bandName, expression, type, unit, null, null);
