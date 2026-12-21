@@ -62,7 +62,7 @@ public class GeoCodingCloneTest {
         assertSame(geoRaster, cloneRaster);
         assertSame(original, clone);
 
-        verify(forward, times(1)).initialize(Mockito.any(GeoRaster.class), Mockito.anyBoolean(), Mockito.any());
+        verify(forward, times(1)).initialize(Mockito.any(GeoRaster.class), Mockito.anyBoolean(), Mockito.anyBoolean(), Mockito.any());
         verify(forward, times(1)).clone();
         verifyNoMoreInteractions(forward);
     }
@@ -82,7 +82,7 @@ public class GeoCodingCloneTest {
 
         clone.dispose();
 
-        verify(forward, times(1)).initialize(Mockito.any(GeoRaster.class), Mockito.anyBoolean(), Mockito.any());
+        verify(forward, times(1)).initialize(Mockito.any(GeoRaster.class), Mockito.anyBoolean(), Mockito.anyBoolean(), Mockito.any());
         verify(forward, times(1)).clone();
         verify(forward, times(1)).dispose();
         verifyNoMoreInteractions(forward);
