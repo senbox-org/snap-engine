@@ -16,6 +16,11 @@
 
 package org.esa.snap.core.jexp;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.StringJoiner;
+
 
 /**
  * The abstract <code>Term</code> class is an in-memory representation of an
@@ -63,6 +68,10 @@ public abstract class Term {
      * The ID for the <code>string</code> type.
      */
     public final static int TYPE_S = 4;
+    /**
+     * The ID for the <code>band_vector</code> type.
+     */
+    public final static int TYPE_V = 5;
 
     /**
      * The empty term array.
@@ -105,11 +114,16 @@ public abstract class Term {
     public abstract double evalD(EvalEnv env);
 
     /**
-     * Visitor support.
+     * Returns the scalar component terms of a vector result.
+     * The component values are evaluated separately in the desired environment.
      *
-     * @param visitor A visitor.
+     * @param env the application dependent environment
+     * @return the ordered component terms
+     * @throws EvalException if this term does not provide a vector result
      */
-    public abstract <T> T accept(TermVisitor<T> visitor);
+    public Term[] evalV(EvalEnv env) {
+        throw new EvalException("This term cannot be evaluated as a vector");
+    }
 
     /**
      * Evaluates this term to a <code>String</code> value.
@@ -122,6 +136,13 @@ public abstract class Term {
     public String evalS(EvalEnv env) {
         return toString();
     }
+
+    /**
+     * Visitor support.
+     *
+     * @param visitor A visitor.
+     */
+    public abstract <T> T accept(TermVisitor<T> visitor);
 
     /**
      * Returns an array of terms which are children of this term.
@@ -182,6 +203,13 @@ public abstract class Term {
      */
     public final boolean isS() {
         return getRetType() == TYPE_S;
+    }
+
+    /**
+     * Returns whether this term represents a vector result.
+     */
+    public final boolean isV() {
+        return getRetType() == TYPE_V;
     }
 
     /**
@@ -410,7 +438,6 @@ public abstract class Term {
         public <T> T accept(TermVisitor<T> visitor) {
             return visitor.visit(this);
         }
-
     }
 
     /////////////////////////////////////////////////////////////////////////
@@ -556,7 +583,6 @@ public abstract class Term {
         public String toString() {
             return String.valueOf(value);
         }
-
         @Override
         public <T> T accept(TermVisitor<T> visitor) {
             return visitor.visit(this);
@@ -633,19 +659,129 @@ public abstract class Term {
 
     /////////////////////////////////////////////////////////////////////////
 
+
+    /**
+     * An ordered, non-empty vector of scalar expression terms.
+     */
+    public static class VectorTerm extends Term {
+
+        private final Term[] components;
+
+        public VectorTerm(Term... components) {
+            Objects.requireNonNull(components, "components");
+            if (components.length == 0) {
+                throw new IllegalArgumentException("A vector must contain at least one component");
+            }
+            for (Term component : components) {
+                Objects.requireNonNull(component, "component");
+                if (component.isV()) {
+                    throw new IllegalArgumentException("Nested vectors are not supported");
+                }
+            }
+            this.components = components;
+        }
+
+        public List<Term> getComponents() {
+            return Arrays.asList(components);
+        }
+
+        @Override
+        public int getRetType() {
+            return TYPE_V;
+        }
+
+        @Override
+        public boolean evalB(EvalEnv env) {
+            throw new EvalException("A vector cannot be evaluated as a scalar boolean");
+        }
+
+        @Override
+        public int evalI(EvalEnv env) {
+            throw new EvalException("A vector cannot be evaluated as a scalar integer");
+        }
+
+        @Override
+        public double evalD(EvalEnv env) {
+            throw new EvalException("A vector cannot be evaluated as a scalar number");
+        }
+
+        /** Returns the component array; {@code env} is not used. */
+        @Override
+        public Term[] evalV(EvalEnv env) {
+            return components;
+        }
+
+        @Override
+        public Term[] getChildren() {
+            return components.clone();
+        }
+
+        @Override
+        public boolean isConst() {
+            for (Term component : components) {
+                if (!component.isConst()) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public int compare(Term other) {
+            return toString().compareTo(other.toString());
+        }
+
+        @Override
+        public int pre() {
+            return 0;
+        }
+
+        @Override
+        public <T> T accept(TermVisitor<T> visitor) {
+            return visitor.visit(this);
+        }
+
+        @Override
+        public String toString() {
+            StringJoiner result = new StringJoiner(", ", "[", "]");
+            for (Term component : components) {
+                result.add(component.toString());
+            }
+            return result.toString();
+        }
+    }
+
+    /////////////////////////////////////////////////////////////////////////
+
     /**
      * A reference to a <code>{@link Symbol}</code>.
      */
     public static final class Ref extends Term {
 
         protected final Symbol symbol;
+        private final Term[] declarationArgs;
 
         public Ref(final Symbol symbol) {
+            this(symbol, null);
+        }
+
+        /**
+         * Creates a reference that also represents a {@code var(...)} declaration.
+         */
+        public Ref(final Symbol symbol, final Term[] declarationArgs) {
             this.symbol = symbol;
+            this.declarationArgs = declarationArgs;
         }
 
         public Symbol getSymbol() {
             return symbol;
+        }
+
+        /**
+         * Returns the original declaration arguments, or {@code null} for an ordinary reference.
+         */
+        public Term[] getDeclarationArgs() {
+            return declarationArgs;
         }
 
         public Variable getVariable() {
@@ -670,6 +806,11 @@ public abstract class Term {
         @Override
         public double evalD(final EvalEnv env) {
             return symbol.evalD(env);
+        }
+
+        @Override
+        public Term[] evalV(final EvalEnv env) {
+            return symbol.evalV(env);
         }
 
         @Override

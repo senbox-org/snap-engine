@@ -25,18 +25,25 @@ import org.esa.snap.core.jexp.Parser;
 import org.esa.snap.core.jexp.Symbol;
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.WritableNamespace;
+import org.esa.snap.core.jexp.Term.VectorTerm;
 import org.esa.snap.core.jexp.impl.DefaultNamespace;
 import org.esa.snap.core.jexp.impl.NamespaceImpl;
 import org.esa.snap.core.jexp.impl.ParserImpl;
+import org.esa.snap.core.jexp.impl.TermDecompiler;
 import org.esa.snap.core.jexp.impl.Tokenizer;
+import org.esa.snap.core.jexp.impl.VectorNodeSymbol;
 import org.esa.snap.core.util.Guardian;
 import org.esa.snap.core.util.StringUtils;
+import org.esa.snap.core.util.SystemUtils;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.logging.Level;
 
 /**
  * Provides band arithmetic utility methods.
@@ -120,6 +127,25 @@ public class BandArithmetic {
         return term;
     }
 
+
+    public static List<String> getScalarExpressions(String expression, Term term) {
+        if (!term.isV()) {
+            return Collections.singletonList(expression);
+        }
+
+        TermDecompiler decompiler = new TermDecompiler();
+        List<String> expressions = new ArrayList<>();
+
+        for (Term component : term.evalV(null)) {
+            expressions.add(decompiler.decompile(component));
+        }
+        return expressions;
+    }
+
+    public static String getTargetBandName(String baseName, Term term, int componentIndex) {
+        return term.isV() ? baseName + "_" + (componentIndex + 1) : baseName;
+    }
+
     /**
      * Creates a default namespace for the product(s) given in an array. The resulting namespace contains symbols for
      * all tie-point grids, bands and single flag values. if the array contains more then one product, the symbol's name
@@ -157,9 +183,21 @@ public class BandArithmetic {
 
         WritableNamespace namespace = new NamespaceImpl(DEFAULT_NAMESPACE);
         ProductNamespaceExtenderImpl namespaceExtender = new ProductNamespaceExtenderImpl();
+        List<BandMathsVector> vectors = getSavedVectors();
+        Set<String> defaultProductSymbols = new HashSet<>();
+        List<String> productPrefixes = new ArrayList<>();
 
         // Register symbols for default product without name prefix
         namespaceExtender.extendNamespace(products[contextProductIndex], "", namespace);
+
+        if (!vectors.isEmpty()) {
+            for (Symbol symbol : namespace.getAllSymbols()) {
+                String name = symbol.getName();
+                if (namespace.resolveSymbol(name) == symbol && DEFAULT_NAMESPACE.resolveSymbol(name) != symbol) {
+                    defaultProductSymbols.add(name);
+                }
+            }
+        }
 
         // If the namespace comprises multiple products...
         if (products.length > 1) {
@@ -174,12 +212,43 @@ public class BandArithmetic {
             // ... register symbols using a name prefix
             for (Product product : products) {
                 for (ProductNamespacePrefixProvider prefixProvider : prefixProviders) {
-                    namespaceExtender.extendNamespace(product, prefixProvider.getPrefix(product), namespace);
+                    String prefix = prefixProvider.getPrefix(product);
+                    namespaceExtender.extendNamespace(product, prefix, namespace);
+
+                    if (prefix != null && !prefix.isEmpty() && !productPrefixes.contains(prefix)) {
+                        productPrefixes.add(prefix);
+                    }
                 }
             }
         }
 
+        registerSavedVectors(namespace, vectors, "", productPrefixes, defaultProductSymbols);
+        for (String prefix : productPrefixes) {
+            registerSavedVectors(namespace, vectors, prefix, productPrefixes, defaultProductSymbols);
+        }
+
         return namespace;
+    }
+
+    private static List<BandMathsVector> getSavedVectors() {
+        try {
+            return BandMathsVectorManager.getInstance().getAll();
+        } catch (IOException e) {
+            SystemUtils.LOG.log(Level.WARNING, "Could not load saved band maths vectors", e);
+            return Collections.emptyList();
+        }
+    }
+
+    private static void registerSavedVectors(WritableNamespace namespace, List<BandMathsVector> vectors, String prefix, List<String> productPrefixes, Set<String> defaultProductSymbols) {
+        for (BandMathsVector vector : vectors) {
+            String name = prefix + vector.getName();
+
+            if (namespace.resolveSymbol(name) == null) {
+                namespace.registerSymbol(new VectorNodeSymbol(name, vector.getComponents(), prefix, productPrefixes, defaultProductSymbols));
+            } else {
+                SystemUtils.LOG.warning("Saved band maths vector '" + name + "' conflicts with an existing symbol");
+            }
+        }
     }
 
     /**
@@ -331,6 +400,15 @@ public class BandArithmetic {
      * @return true if the rasters are compatible
      */
     public static boolean areRastersEqualInSize(Term term) {
+        if (term instanceof VectorTerm vectorTerm) {
+            for (Term component : vectorTerm.getComponents()) {
+                if (!areRastersEqualInSize(component)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         final RasterDataSymbol[] rasterDataSymbols = getRefRasterDataSymbols(term);
         if (rasterDataSymbols.length > 1) {
             int referenceWidth = rasterDataSymbols[0].getRaster().getRasterWidth();

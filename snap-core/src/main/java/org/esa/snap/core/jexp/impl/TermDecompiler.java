@@ -2,6 +2,10 @@ package org.esa.snap.core.jexp.impl;
 
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.TermVisitor;
+import org.esa.snap.core.jexp.Term.VectorTerm;
+
+import java.util.StringJoiner;
+
 
 /**
  * Created by Norman on 16.06.2015.
@@ -33,8 +37,34 @@ public class TermDecompiler implements TermVisitor<String> {
     }
 
     @Override
+    public String visit(VectorTerm term) {
+        StringJoiner result = new StringJoiner(", ", "[", "]");
+        for (Term component : term.getComponents()) {
+            result.add(decompile(component));
+        }
+        return result.toString();
+    }
+
+    @Override
     public String visit(Term.Ref term) {
-        return term.getSymbol().getName();
+        Term[] declarationArgs = term.getDeclarationArgs();
+
+        if (declarationArgs != null) {
+            StringJoiner declaration = new StringJoiner(", ", "var(", ")");
+
+            for (Term argument : declarationArgs) {
+                declaration.add(decompile(argument));
+            }
+            return declaration.toString();
+        }
+
+        String name = term.getSymbol().getName();
+        Tokenizer tokenizer = new Tokenizer(name);
+
+        if (tokenizer.next() == Tokenizer.TT_NAME && name.equals(tokenizer.getToken()) && tokenizer.next() == Tokenizer.TT_EOS) {
+            return name;
+        }
+        return "'" + name.replace("'", "''") + "'";
     }
 
     @Override
@@ -145,72 +175,72 @@ public class TermDecompiler implements TermVisitor<String> {
 
     @Override
     public String visit(Term.EqB term) {
-        return binary(term, "==", true);
+        return binary(term, "==", false);
     }
 
     @Override
     public String visit(Term.EqI term) {
-        return binary(term, "==", true);
+        return binary(term, "==", false);
     }
 
     @Override
     public String visit(Term.EqD term) {
-        return binary(term, "==", true);
+        return binary(term, "==", false);
     }
 
     @Override
     public String visit(Term.NEqB term) {
-        return binary(term, "!=", true);
+        return binary(term, "!=", false);
     }
 
     @Override
     public String visit(Term.NEqI term) {
-        return binary(term, "!=", true);
+        return binary(term, "!=", false);
     }
 
     @Override
     public String visit(Term.NEqD term) {
-        return binary(term, "!=", true);
+        return binary(term, "!=", false);
     }
 
     @Override
     public String visit(Term.LtI term) {
-        return binary(term, "<", true);
+        return binary(term, "<", false);
     }
 
     @Override
     public String visit(Term.LtD term) {
-        return binary(term, "<", true);
+        return binary(term, "<", false);
     }
 
     @Override
     public String visit(Term.LeI term) {
-        return binary(term, "<=", true);
+        return binary(term, "<=", false);
     }
 
     @Override
     public String visit(Term.LeD term) {
-        return binary(term, "<=", true);
+        return binary(term, "<=", false);
     }
 
     @Override
     public String visit(Term.GtI term) {
-        return binary(term, ">", true);
+        return binary(term, ">", false);
     }
 
     @Override
     public String visit(Term.GtD term) {
-        return binary(term, ">", true);
+        return binary(term, ">", false);
     }
 
     @Override
     public String visit(Term.GeI term) {
-        return binary(term, ">=", true);
+        return binary(term, ">=", false);
     }
 
     @Override
     public String visit(Term.GeD term) {
-        return binary(term, ">=", true);
+        return binary(term, ">=", false);
     }
 
     private String binary(Term.Binary term, String op, boolean commutative) {
@@ -221,7 +251,9 @@ public class TermDecompiler implements TermVisitor<String> {
         if (arg1.pre() > term.pre()) {
             s1 = "(" + s1 + ")";
         }
-        if (commutative ? arg2.pre() > term.pre() : arg2.pre() >= term.pre()) {
+        boolean preserveRightGrouping = !commutative || term.isD() && (term instanceof Term.Add || term instanceof Term.Mul)
+                || term instanceof Term.Mul && !(arg2 instanceof Term.Mul);
+        if (preserveRightGrouping ? arg2.pre() >= term.pre() : arg2.pre() > term.pre()) {
             s2 = "(" + s2 + ")";
         }
         return s1 + " " + op + " " + s2;

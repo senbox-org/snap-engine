@@ -22,6 +22,15 @@ import org.esa.snap.core.jexp.Parser;
 import org.esa.snap.core.jexp.Symbol;
 import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.WritableNamespace;
+import org.esa.snap.core.jexp.VectorSymbol;
+import org.esa.snap.core.jexp.Term.VectorTerm;
+
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
 
 
 /**
@@ -128,14 +137,72 @@ public final class ParserImpl implements Parser {
         if (code == null) {
             throw new IllegalArgumentException("code is null");
         }
-        Namespace defaultNamespace = this.defaultNamespace;
-        if (namespace != null && namespace != defaultNamespace) {
-            this.defaultNamespace = new NamespaceImpl(namespace);
+
+        Namespace previousNamespace = defaultNamespace;
+        if (namespace != null && namespace != previousNamespace) {
+            defaultNamespace = new NamespaceImpl(namespace);
         }
+
+        try {
+            List<String> expressions = new VectorExpressionExpander(code, defaultNamespace).expand();
+
+            if (expressions.isEmpty()) {
+                return parseScalar(code);
+            }
+
+            Term[] components = new Term[expressions.size()];
+            for (int i = 0; i < components.length; i++) {
+                try {
+                    components[i] = parseVectorComponent(expressions.get(i));
+                } catch (ParseException e) {
+                    ParseException failure = new ParseException(e.getLine(), e.getColumn(), "Vector component " + (i + 1) + " (expanded expression): " + e.getMessage());
+                    failure.initCause(e);
+                    throw failure;
+                }
+
+            }
+            return new VectorTerm(components);
+        } finally {
+            defaultNamespace = previousNamespace;
+        }
+    }
+
+    private Term parseScalar(String code) throws ParseException {
         tokenizer = new Tokenizer(code);
-        Term term = parseImpl();
-        tokenizer = null;
-        this.defaultNamespace = defaultNamespace;
+        try {
+            return parseImpl();
+        } finally {
+            tokenizer = null;
+        }
+    }
+
+    Term parseVectorComponent(String code) throws ParseException {
+        Term term = parseScalar(code);
+        if (term == null) {
+            throw new ParseException("A vector component must be a scalar expression");
+        }
+
+        Set<Term> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<Term> pending = new ArrayDeque<>();
+        pending.push(term);
+
+        while (!pending.isEmpty()) {
+            Term current = pending.pop();
+            if (!visited.add(current)) {
+                continue;
+            }
+
+            if (current.isV()) {
+                throw new ParseException("A vector component must be a scalar expression");
+            }
+            if (current instanceof Term.Assign) {
+                throw new ParseException("Assignments in vector expressions are not supported");
+            }
+
+            for (Term child : current.getChildren()) {
+                pending.push(child);
+            }
+        }
         return term;
     }
 
@@ -736,6 +803,9 @@ public final class ParserImpl implements Parser {
      * @throws ParseException if a parse error occurs
      */
     private Term parseVar(Term[] args) throws ParseException {
+        if (args.length == 0) {
+            reportError("Wrong number of arguments: var(<name>, <val> [, <min>, <max> [, <step>]])");
+        }
 
         String varName = null;
         Object varVal = null;
@@ -746,6 +816,9 @@ public final class ParserImpl implements Parser {
         Term arg0 = args[0];
         if (arg0 instanceof Term.ConstS) {
             varName = ((Term.ConstS) arg0).getValue();
+            if (defaultNamespace.resolveSymbol(varName) instanceof VectorSymbol) {
+                reportError("Ambiguous name '" + varName + "': both scalar and vector exist.");
+            }
         } else {
             reportError("<name> must be a string constant: var(<name>, <value> [, <min>, <max> [, <step>]])");
         }
@@ -831,7 +904,7 @@ public final class ParserImpl implements Parser {
             WritableNamespace writableNamespace = (WritableNamespace) defaultNamespace;
             writableNamespace.registerSymbol(var);
         }
-        return new Term.Ref(var);
+        return new Term.Ref(var, args);
     }
 
 
