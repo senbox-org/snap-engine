@@ -20,9 +20,14 @@ package org.esa.snap.core.dataio.geocoding.forward;
 
 import org.esa.snap.core.dataio.geocoding.ForwardCoding;
 import org.esa.snap.core.dataio.geocoding.GeoRaster;
+import org.esa.snap.core.dataio.geocoding.forward.interpolation.AntiMeridianInterpolator;
+import org.esa.snap.core.dataio.geocoding.forward.interpolation.InterpolationContext;
+import org.esa.snap.core.dataio.geocoding.forward.interpolation.Interpolator;
+import org.esa.snap.core.dataio.geocoding.forward.interpolation.NaNAntiMeridianInterpolator;
+import org.esa.snap.core.dataio.geocoding.forward.interpolation.NaNInterpolator;
+import org.esa.snap.core.dataio.geocoding.forward.interpolation.StandardInterpolator;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.PixelPos;
-import org.esa.snap.core.util.math.MathUtils;
 
 public class PixelInterpolatingForward implements ForwardCoding {
 
@@ -32,7 +37,8 @@ public class PixelInterpolatingForward implements ForwardCoding {
     private int sceneHeight;
     private double[] longitudes;
     private double[] latitudes;
-    private LonInterpolator lonInterpolator;
+    private Interpolator lonInterpolator;
+    private Interpolator latInterpolator;
 
     @Override
     public GeoPos getGeoPos(PixelPos pixelPos, GeoPos geoPos) {
@@ -73,30 +79,36 @@ public class PixelInterpolatingForward implements ForwardCoding {
 
         final double wx = x - (x0 + 0.5);
         final double wy = y - (y0 + 0.5);
+        final InterpolationContext lonContext = getInterpolationContext(longitudes, x0, y0);
+        final InterpolationContext latContext = getInterpolationContext(latitudes, x0, y0);
 
-        InterpolationContext context = getInterpolationContext(longitudes, x0, y0);
-        final double lon = lonInterpolator.interpolate(wx, wy, context);
-
-        context = getInterpolationContext(latitudes, x0, y0);
-        final double lat = MathUtils.interpolate2D(wx, wy, context.d00, context.d10, context.d01, context.d11);
-
-        geoPos.lon = lon;
-        geoPos.lat = lat;
+        geoPos.lon = lonInterpolator.interpolate(wx, wy, lonContext);
+        geoPos.lat = latInterpolator.interpolate(wx, wy, latContext);
 
         return geoPos;
     }
 
     @Override
     public void initialize(GeoRaster geoRaster, boolean containsAntiMeridian, PixelPos[] poleLocations) {
+        initialize(geoRaster, containsAntiMeridian, false, poleLocations);
+    }
+
+    @Override
+    public void initialize(GeoRaster geoRaster, boolean containsAntiMeridian, boolean containsInvalidGeoPosAtBorder, PixelPos[] poleLocations) {
         sceneWidth = geoRaster.getSceneWidth();
         sceneHeight = geoRaster.getSceneHeight();
         longitudes = geoRaster.getLongitudes();
         latitudes = geoRaster.getLatitudes();
 
-        if (containsAntiMeridian) {
-            lonInterpolator = new AntiMeridianLonInterpolator();
+        if (containsInvalidGeoPosAtBorder) {
+            lonInterpolator = containsAntiMeridian ? new NaNAntiMeridianInterpolator() : new NaNInterpolator();
+            latInterpolator = new NaNInterpolator();
+        } else if (containsAntiMeridian) {
+            lonInterpolator = new AntiMeridianInterpolator();
+            latInterpolator = new StandardInterpolator();
         } else {
-            lonInterpolator = new StandardLonInterpolator();
+            lonInterpolator = new StandardInterpolator();
+            latInterpolator = new StandardInterpolator();
         }
     }
 
@@ -109,6 +121,8 @@ public class PixelInterpolatingForward implements ForwardCoding {
     public void dispose() {
         longitudes = null;
         latitudes = null;
+        lonInterpolator = null;
+        latInterpolator = null;
     }
 
     @SuppressWarnings("MethodDoesntCallSuperMethod")
@@ -122,80 +136,13 @@ public class PixelInterpolatingForward implements ForwardCoding {
         clone.sceneHeight = sceneHeight;
 
         clone.lonInterpolator = lonInterpolator;
+        clone.latInterpolator = latInterpolator;
 
         return clone;
     }
 
     private InterpolationContext getInterpolationContext(double[] data, int x0, int y0) {
-        final InterpolationContext context = new InterpolationContext();
-
-        context.d00 = data[(y0 * sceneWidth) + x0];
-        context.d10 = data[(y0 * sceneWidth) + x0 + 1];
-        context.d01 = data[((y0 + 1) * sceneWidth) + x0];
-        context.d11 = data[((y0 + 1) * sceneWidth) + x0 + 1];
-
-        return context;
-    }
-
-    static public class InterpolationContext {
-        double d00;
-        double d10;
-        double d01;
-        double d11;
-    }
-
-    interface LonInterpolator {
-        double interpolate(double wx, double wy, InterpolationContext context);
-    }
-
-    static class StandardLonInterpolator implements LonInterpolator {
-
-        @Override
-        public double interpolate(double wx, double wy, InterpolationContext context) {
-            return MathUtils.interpolate2D(wx, wy, context.d00, context.d10, context.d01, context.d11);
-        }
-    }
-
-    static class AntiMeridianLonInterpolator implements LonInterpolator {
-
-        private static final double OFFSET = 360.0;
-        private static final double THRESH = 180.0;
-
-        @Override
-        public double interpolate(double wx, double wy, InterpolationContext context) {
-            boolean containsAntiMeridian = false;
-
-            if (Math.abs(context.d10 - context.d00) > THRESH) {
-                containsAntiMeridian = true;
-            } else if (Math.abs(context.d11 - context.d01) > THRESH) {
-                containsAntiMeridian = true;
-            } else if (Math.abs(context.d11 - context.d10) > THRESH) {
-                containsAntiMeridian = true;
-            } else if (Math.abs(context.d01 - context.d00) > THRESH) {
-                containsAntiMeridian = true;
-            }
-
-            if (containsAntiMeridian) {
-                if (context.d00 < 0.0) {
-                    context.d00 += OFFSET;
-                }
-                if (context.d10 < 0.0) {
-                    context.d10 += OFFSET;
-                }
-                if (context.d01 < 0.0) {
-                    context.d01 += OFFSET;
-                }
-                if (context.d11 < 0.0) {
-                    context.d11 += OFFSET;
-                }
-            }
-
-            double lon = MathUtils.interpolate2D(wx, wy, context.d00, context.d10, context.d01, context.d11);
-            if (lon > THRESH) {
-                lon -= OFFSET;
-            }
-            return lon;
-        }
+        return new InterpolationContext(data[(y0 * sceneWidth) + x0], data[(y0 * sceneWidth) + x0 + 1], data[((y0 + 1) * sceneWidth) + x0], data[((y0 + 1) * sceneWidth) + x0 + 1]);
     }
 
     public static class Plugin implements ForwardPlugin {
