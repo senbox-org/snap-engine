@@ -1,5 +1,7 @@
 org.esa.snap.landcover.dataio.AAFC.AAFCSandHRModelDescriptor
 org.esa.snap.landcover.dataio.AAFC.AAFCClayHRModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AAFCSand90mModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AAFCClay90mModelDescriptor
 org.esa.snap.landcover.dataio.AAFC.AESBEOS2000CropModelDescriptor
 org.esa.snap.landcover.dataio.AAFC.AESBEOS2009CropModelDescriptor
 org.esa.snap.landcover.dataio.AAFC.AESBEOS2010CropModelDescriptor
@@ -11,6 +13,13 @@ org.esa.snap.landcover.dataio.AAFC.AESBEOS2015CropModelDescriptor
 org.esa.snap.landcover.dataio.AAFC.AESBEOS2016CropModelDescriptor
 org.esa.snap.landcover.dataio.AAFC.AESBEOS2017CropModelDescriptor
 org.esa.snap.landcover.dataio.AAFC.AESBEOS2018CropModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AESBEOS2019CropModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AESBEOS2020CropModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AESBEOS2021CropModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AESBEOS2022CropModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AESBEOS2023CropModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AESBEOS2024CropModelDescriptor
+org.esa.snap.landcover.dataio.AAFC.AESBEOS2025CropModelDescriptor
 org.esa.snap.landcover.dataio.AAFC.ACGEO2016CropSMAPVEXModelDescriptor
 org.esa.snap.landcover.dataio.glc2000.GLC2000ModelDescriptor
 org.esa.snap.landcover.dataio.globcover.GlobCoverModelDescriptor

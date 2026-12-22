@@ -14,7 +14,7 @@ public class WorldCoverModelDescriptorTest {
     public void testConstructor() {
         WorldCoverModelDescriptor modelDescriptor = new WorldCoverModelDescriptor();
         assertEquals("ESA_WorldCover", modelDescriptor.getName());
-        assertEquals(0, modelDescriptor.getNoDataValue(), 230);
+        assertEquals(0, modelDescriptor.getNoDataValue(), 0.0);
     }
 
     @Test

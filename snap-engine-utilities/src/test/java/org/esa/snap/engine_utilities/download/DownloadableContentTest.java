@@ -178,6 +178,22 @@ public class DownloadableContentTest {
     }
 
     @Test
+    public void testFailedFtpConnectionIsNotAMissingFile() throws Exception {
+        final File dir = contentFolder("auxFtp");
+        // the host name can't be resolved
+        final Content content = new Content(new File(dir, "tile.dat"), new URL("ftp://no-such-host.invalid/data/"));
+        for (int i = 0; i < 2; i++) {
+            assertNull(content.getContentFile());
+            assertFalse("nobody said that the file does not exist", content.isRemoteFileMissing());
+            content.forgetFailedAttempt();
+        }
+        tileStatus = 404;
+        final Content missing = new Content(new File(dir, "tile.dat"), new URL(base + "/data/"));
+        assertNull(missing.getContentFile());
+        assertTrue(missing.isRemoteFileMissing());
+    }
+
+    @Test
     public void testMissingZipEntryLeavesNoCacheFileAndKeepsTheZip() throws Exception {
         final File dir = contentFolder("auxEntry");
         final File localZip = new File(dir, "other.zip");

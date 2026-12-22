@@ -13,7 +13,7 @@ public class ESRILULC2020ModelDescriptorTest {
     public void testConstructor() {
         ESRILULC2020ModelDescriptor modelDescriptor = new ESRILULC2020ModelDescriptor();
         assertEquals("ESRILULC2020", modelDescriptor.getName());
-        assertEquals(0, modelDescriptor.getNoDataValue(), 230);
+        assertEquals(0, modelDescriptor.getNoDataValue(), 0.0);
     }
 
     @Test

@@ -15,6 +15,7 @@
  */
 package org.esa.snap.stac;
 
+import org.esa.snap.stac.internal.Cancellation;
 import org.json.simple.JSONArray;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
@@ -97,6 +98,7 @@ public interface StacComponent {
 
         IOException lastError = null;
         for (int attempt = 1; attempt <= HTTP_MAX_ATTEMPTS; attempt++) {
+            Cancellation.check("Request");
             HttpURLConnection conn = null;
             try {
                 URLConnection raw = url.openConnection();
@@ -140,7 +142,7 @@ public interface StacComponent {
             return;
         }
         try {
-            Thread.sleep(1000L * (1L << (attempt - 1))); // 1s, 2s, 4s
+            Cancellation.sleep(1000L * (1L << (attempt - 1)), "Request"); // 1s, 2s, 4s
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }

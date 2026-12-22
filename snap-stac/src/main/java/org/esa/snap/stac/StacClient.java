@@ -17,28 +17,44 @@ package org.esa.snap.stac;
 
 // Author Alex McVittie, SkyWatch Space Applications Inc. January 2024
 
+import eu.esa.snap.core.util.ProgressMonitorContext;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.stac.extensions.Assets;
+import org.esa.snap.stac.internal.Cancellation;
 import org.esa.snap.stac.internal.DownloadModifier;
 import org.esa.snap.stac.internal.EstablishedModifiers;
 import org.json.simple.JSONArray;
 import org.json.simple.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLConnection;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 
 /**
  *  The StacClient class acts as a way to search for STAC assets, and download these
  *  STAC items and assets.
  */
 public class StacClient {
+
+    private static final int DOWNLOAD_CONNECT_TIMEOUT_MS = 30_000;
+    private static final int DOWNLOAD_READ_TIMEOUT_MS = 120_000;
+    private static final int DOWNLOAD_ATTEMPTS = 3;
+    private long downloadRetryDelayMs = 2_000;
 
     private DownloadModifier downloadModifier;
 
@@ -186,23 +202,134 @@ public class StacClient {
         return inputStream;
     }
 
+    /**
+     * Downloads an asset into a folder. The data goes to a temporary file that is moved into place only when complete
+     * (and as long as the server announced), so an interrupted download never leaves a partial file under the final
+     * name. Connect and read timeouts apply. A network error, a cut download or a server error (HTTP 5xx, 408, 429) is
+     * tried again, {@value #DOWNLOAD_ATTEMPTS} times in all; another HTTP error or a failed signing is not. Cancelling
+     * the current {@link ProgressMonitorContext} ends it with a {@link CancellationException}.
+     */
     public File downloadAsset(Assets.Asset asset, File targetFolder) throws IOException {
-        targetFolder.mkdirs();
+        if (!targetFolder.isDirectory() && !targetFolder.mkdirs()) {
+            throw new IOException("Unable to create " + targetFolder);
+        }
         String outputFilename = asset.getFileName();
         if(outputFilename.contains("?")) {
             outputFilename = outputFilename.substring(0, outputFilename.indexOf("?"));
         }
+        final File outputFile = new File(targetFolder.getAbsolutePath(), outputFilename);
 
-        System.out.println("Downloading asset " + asset.getId());
-        String downloadURL = signURL(asset);
-        try (BufferedInputStream in = new BufferedInputStream(new URL(downloadURL).openStream());
-             FileOutputStream fileOutputStream = new FileOutputStream(new File(targetFolder.getAbsolutePath(), outputFilename))) {
-            byte[] dataBuffer = new byte[1024];
-            int bytesRead;
-            while ((bytesRead = in.read(dataBuffer, 0, 1024)) != -1) {
-                fileOutputStream.write(dataBuffer, 0, bytesRead);
+        SystemUtils.LOG.info("Downloading asset " + asset.getId() + " into " + targetFolder);
+        for (int attempt = 1; ; attempt++) {
+            checkNotCancelled(asset);
+            try {
+                return downloadOnce(asset, targetFolder, outputFile);
+            } catch (FinalDownloadException e) {
+                throw e;
+            } catch (IOException e) {
+                if (attempt >= DOWNLOAD_ATTEMPTS || Thread.currentThread().isInterrupted()) {
+                    throw e;
+                }
+                SystemUtils.LOG.warning("Download of asset " + asset.getId() + " failed (" + e.getMessage() +
+                        "); trying again");
+                try {
+                    Cancellation.sleep(downloadRetryDelayMs * attempt, "Download of asset " + asset.getId());
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("Download of asset " + asset.getId() + " interrupted");
+                }
             }
-            return new File(targetFolder.getAbsolutePath(), outputFilename);
+        }
+    }
+
+    /** (an interrupted thread is reported as an InterruptedIOException instead) */
+    private static void checkNotCancelled(final Assets.Asset asset) {
+        Cancellation.check("Download of asset " + asset.getId());
+    }
+
+    /** a download failure that trying again would not change */
+    private static final class FinalDownloadException extends IOException {
+        FinalDownloadException(final String message) {
+            super(message);
+        }
+
+        FinalDownloadException(final String message, final Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /** for tests */
+    void setDownloadRetryDelay(final long ms) {
+        downloadRetryDelayMs = ms;
+    }
+
+    private File downloadOnce(final Assets.Asset asset, final File targetFolder, final File outputFile) throws IOException {
+        final String downloadURL;
+        try {
+            downloadURL = signURL(asset);
+        } catch (CancellationException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // the signing has made its own attempts
+            throw new FinalDownloadException("Unable to sign the download URL of asset " + asset.getId() + ": " +
+                    e.getMessage(), e);
+        }
+        if (downloadURL == null) {
+            throw new FinalDownloadException("Unable to sign the download URL of asset " + asset.getId());
+        }
+        final URLConnection connection = new URL(downloadURL).openConnection();
+        connection.setConnectTimeout(DOWNLOAD_CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
+        if (connection instanceof HttpURLConnection) {
+            final int code = ((HttpURLConnection) connection).getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) {
+                ((HttpURLConnection) connection).disconnect();
+                final String message = "HTTP " + code + " downloading asset " + asset.getId();
+                if (code >= 500 || code == 408 || code == 429) {
+                    throw new IOException(message);
+                }
+                throw new FinalDownloadException(message);
+            }
+        }
+        final long contentLength = connection.getContentLengthLong();
+        final File partFile = File.createTempFile("dl_", ".part", targetFolder);
+        boolean complete = false;
+        try {
+            long received = 0;
+            try (InputStream in = new BufferedInputStream(connection.getInputStream());
+                 OutputStream out = new BufferedOutputStream(new FileOutputStream(partFile))) {
+                final byte[] dataBuffer = new byte[65536];
+                int bytesRead;
+                while ((bytesRead = in.read(dataBuffer)) != -1) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new InterruptedIOException("Download of asset " + asset.getId() + " interrupted");
+                    }
+                    checkNotCancelled(asset);
+                    out.write(dataBuffer, 0, bytesRead);
+                    received += bytesRead;
+                }
+            }
+            if (contentLength >= 0 && received != contentLength) {
+                throw new IOException("Download of asset " + asset.getId() + " ended after " + received + " of " +
+                        contentLength + " bytes");
+            }
+            try {
+                Files.move(partFile.toPath(), outputFile.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                // Windows refuses to replace a file that is open, e.g. one a concurrent download of the same asset put
+                // there: only a complete copy of the same size may stand in for this one
+                if (!outputFile.isFile() || outputFile.length() != received) {
+                    throw new FinalDownloadException("Unable to replace " + outputFile + " with the download of asset " +
+                            asset.getId() + ": " + e.getMessage());
+                }
+            }
+            complete = true;
+            return outputFile;
+        } finally {
+            if (!complete || partFile.exists()) {
+                Files.deleteIfExists(partFile.toPath());
+            }
         }
     }
 
@@ -223,6 +350,7 @@ public class StacClient {
         returnArray.addAll(features);
         for (Object o : links) {
             if (Objects.equals("next", ((JSONObject) o).get(StacComponent.REL))) {
+                Cancellation.check("Search");
                 getAllFeaturesRecursive(
                         StacComponent.getJSONFromURLStatic((String) ((JSONObject) o).get(StacComponent.HREF)),
                         returnArray);

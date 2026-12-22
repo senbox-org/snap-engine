@@ -26,6 +26,8 @@ import java.io.IOException;
 
 public class MODISVCFV5TRE2010ModelDescriptor extends AbstractLandCoverModelDescriptor {
 
+    private static final double WATER_VALUE = 200;
+
     public static final String NAME = "MODIS 2010 Tree Cover Percentage";
 
     private static final File INSTALL_DIR = new File(Settings.instance().getAuxDataFolder().getAbsolutePath(),
@@ -239,6 +241,12 @@ public class MODISVCFV5TRE2010ModelDescriptor extends AbstractLandCoverModelDesc
     @Override
     public LandCoverModel createLandCoverModel(final Resampling resampling) throws IOException {
         return new FileLandCoverUTMZoneLatBandModel(this, fileList, resampling);
+    }
+
+    /** 200 is water in MOD44B: not a tree cover percentage */
+    @Override
+    public double[] getInvalidValues() {
+        return new double[]{WATER_VALUE};
     }
 
     @Override

@@ -18,12 +18,21 @@ package org.esa.snap.stac.internal;
 import org.esa.snap.stac.StacComponent;
 import org.json.simple.JSONObject;
 
+import java.util.concurrent.CancellationException;
+
 public class EstablishedModifiers {
 
+    private static final int SIGN_MAX_ATTEMPTS = 6;
+    private static final long SIGN_MAX_BACKOFF_MS = 30_000;
+
     public static DownloadModifier planetaryComputer() {
-        String signingURL = "https://planetarycomputer.microsoft.com/api/sas/v1/sign?href=";
+        return signer("https://planetarycomputer.microsoft.com/api/sas/v1/sign?href=");
+    }
+
+    static DownloadModifier signer(final String signingURL) {
         return input -> {
-            for (int tryCount = 0; tryCount < 20; tryCount++) {
+            Exception lastError = null;
+            for (int tryCount = 0; tryCount < SIGN_MAX_ATTEMPTS; tryCount++) {
                 try {
                     JSONObject signedObject = StacComponent.getJSONFromURLStatic(signingURL + input);
                     String expiry = (String) signedObject.get("msft:expiry");
@@ -31,17 +40,23 @@ public class EstablishedModifiers {
                         return input;
                     }
                     return (String) signedObject.get("href");
+                } catch (CancellationException e) {
+                    throw e;
                 } catch (Exception e) {
-                    try {
-                        // Planetary can throw 429 too many requests errors.
-                        // Exponential backoff to mitigate.
-                        Thread.sleep((long) Math.pow(500, tryCount));
-                    } catch (InterruptedException ex) {
-                        throw new RuntimeException(ex);
+                    lastError = e;
+                    if (tryCount + 1 < SIGN_MAX_ATTEMPTS) {
+                        try {
+                            // Planetary can throw 429 too many requests errors: exponential backoff, capped
+                            Cancellation.sleep(Math.min(SIGN_MAX_BACKOFF_MS, 500L << tryCount), "Signing");
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            throw new RuntimeException(ex);
+                        }
                     }
                 }
             }
-            return null;
+            throw new RuntimeException("Unable to sign " + input + " after " + SIGN_MAX_ATTEMPTS + " attempts: " +
+                    (lastError == null ? "" : lastError.getMessage()), lastError);
         };
     }
 

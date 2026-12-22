@@ -47,6 +47,16 @@ public interface LandCoverModel {
     }
 
     /**
+     * Finds, downloads and opens the files of the area of interest now, instead of on the first read. It can take long
+     * and stops when the current {@link eu.esa.snap.core.util.ProgressMonitorContext} is cancelled.
+     *
+     * @throws IOException if the files are not available
+     * @throws java.util.concurrent.CancellationException if cancelled; the model can still be used afterwards
+     */
+    default void prepare() throws IOException {
+    }
+
+    /**
      * Gets the land cover at the geographical coordinate.
      *
      * @param geoPos the geographical coordinate

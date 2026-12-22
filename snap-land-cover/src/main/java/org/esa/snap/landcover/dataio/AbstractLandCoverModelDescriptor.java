@@ -20,8 +20,6 @@ import org.esa.snap.core.datamodel.ColorPaletteDef;
 import org.esa.snap.core.datamodel.ImageInfo;
 import org.esa.snap.core.datamodel.IndexCoding;
 import org.esa.snap.core.datamodel.ProductData;
-import org.esa.snap.core.util.DefaultPropertyMap;
-import org.esa.snap.core.util.PropertyMap;
 import org.esa.snap.core.util.ResourceInstaller;
 import org.esa.snap.core.util.StringUtils;
 import org.esa.snap.core.util.SystemUtils;
@@ -30,14 +28,16 @@ import org.esa.snap.engine_utilities.datamodel.Unit;
 import java.awt.*;
 import java.io.File;
 import java.io.IOException;
+import java.io.Reader;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.Properties;
+import java.util.logging.Level;
 
 /**
  * The <code>AbstractLandCoverModelDescriptor</code> offers a default implementation for the installFiles
@@ -122,71 +122,78 @@ public abstract class AbstractLandCoverModelDescriptor implements LandCoverModel
         return isInstalled;
     }
 
+    /**
+     * @return the colour palette of the classes, or null if the model has no colour index
+     */
     public ImageInfo getImageInfo() {
-        return new ImageInfo(new ColorPaletteDef(
-                colorPalettePoints.toArray(new ColorPaletteDef.Point[0]), colorPalettePoints.size()));
+        final List<ColorPaletteDef.Point> points = getColorPalettePoints();
+        if (points.size() < 2) {
+            return null;
+        }
+        return new ImageInfo(new ColorPaletteDef(points.toArray(new ColorPaletteDef.Point[0]), points.size()));
     }
 
     public int getDataType() {
         return ProductData.TYPE_INT16;
     }
 
+    /**
+     * @return the classes of the model, named after the model, or null if it has no colour index
+     */
     public IndexCoding getIndexCoding() {
-        if (colourIndexFile != null) {
-            if (colorPalettePoints.isEmpty())
-                readColorIndex();
-            if (!colorPalettePoints.isEmpty())
-                return createIndexCoding();
+        final List<ColorPaletteDef.Point> points = getColorPalettePoints();
+        if (points.isEmpty()) {
+            return null;
         }
-        return null;
-    }
-
-    private IndexCoding createIndexCoding() {
-        final IndexCoding indexCoding = new IndexCoding("Crop Indices");
-        for (ColorPaletteDef.Point p : colorPalettePoints) {
+        final IndexCoding indexCoding = new IndexCoding(getIndexCodingName());
+        for (ColorPaletteDef.Point p : points) {
             indexCoding.addIndex(p.getLabel(), (int) p.getSample(), "");
-
         }
         return indexCoding;
     }
 
+    /** the name of the index coding: one per model, so two land cover bands of one product don't share a coding */
+    protected String getIndexCodingName() {
+        final String base = name == null ? "land_cover" : name.replaceAll("[^A-Za-z0-9_.\\-]", "_");
+        return base + "_classes";
+    }
+
+    /** reads the colour index once; descriptors are shared, so this is synchronized */
+    private synchronized List<ColorPaletteDef.Point> getColorPalettePoints() {
+        if (colorPalettePoints.isEmpty() && colourIndexFile != null) {
+            readColorIndex();
+        }
+        return colorPalettePoints;
+    }
+
     private void readColorIndex() {
-        final PropertyMap prop = new DefaultPropertyMap();
-        try {
-            prop.load(colourIndexFile);
+        final Properties prop = new Properties();
+        try (Reader reader = Files.newBufferedReader(colourIndexFile, StandardCharsets.ISO_8859_1)) {
+            prop.load(reader);
         } catch (IOException e) {
-            SystemUtils.LOG.warning("Unable to read color file " + colourIndexFile);
+            SystemUtils.LOG.log(Level.WARNING, "Unable to read color file " + colourIndexFile, e);
             return;
         }
 
-        final int size = prop.getProperties().size();
-        final List<String> classNameList = new ArrayList<>(size);
-        final Map<String, ColorPaletteDef.Point> classMap = new HashMap<>(size);
-
-        final Set<String> keys = prop.getPropertyKeys();
-        for (String key : keys) {
+        final List<ColorPaletteDef.Point> points = new ArrayList<>(prop.size());
+        for (String key : prop.stringPropertyNames()) {
             try {
-                final int value = Integer.parseInt(key);
-                final String str = prop.getPropertyString(key);
+                final int value = Integer.parseInt(key.trim());
+                final String str = prop.getProperty(key);
                 final int c = str.indexOf("Color(");
-                final int c1 = c + 6;
                 final int c2 = str.lastIndexOf(')');
+                if (c < 0 || c2 < c) {
+                    throw new IllegalArgumentException("no Color(r, g, b)");
+                }
                 final String name = StringUtils.padNum(value, 4, ' ') + ' ' + str.substring(0, c).trim();
-                final String colStr = str.substring(c1, c2);
-                final Color col = StringUtils.parseColor(colStr);
-
-                classNameList.add(name);
-                classMap.put(name, new ColorPaletteDef.Point(value, col, name));
-
+                final Color col = StringUtils.parseColor(str.substring(c + 6, c2));
+                points.add(new ColorPaletteDef.Point(value, col, name));
             } catch (Exception e) {
-                SystemUtils.LOG.warning("Unable to read color file " + colourIndexFile);
+                SystemUtils.LOG.warning("Ignoring entry '" + key + "' of color file " + colourIndexFile + ": " + e.getMessage());
             }
         }
-
-        Collections.sort(classNameList);
-        for (String name : classNameList) {
-            colorPalettePoints.add(classMap.get(name));
-        }
+        points.sort(Comparator.comparingDouble(ColorPaletteDef.Point::getSample));
+        colorPalettePoints.addAll(points);
     }
 
     protected void installMetadata() {
@@ -200,7 +207,7 @@ public abstract class AbstractLandCoverModelDescriptor implements LandCoverModel
                 resourceInstaller.install(".*", ProgressMonitor.NULL);
             }
         } catch (Exception e) {
-            SystemUtils.LOG.warning("Unable to install land cover metadata " + installDir);
+            SystemUtils.LOG.log(Level.WARNING, "Unable to install land cover metadata into " + installDir, e);
         }
     }
 }

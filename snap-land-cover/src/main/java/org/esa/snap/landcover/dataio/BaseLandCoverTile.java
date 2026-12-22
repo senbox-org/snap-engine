@@ -28,17 +28,16 @@ public class BaseLandCoverTile implements LandCoverTile {
     private final Band band;
     private final int bandWidth;
     protected final double noDataValue;
-    private final float[][] objectArray;
+    private float[][] objectArray;   // allocated on first use
 
     public BaseLandCoverTile(final LandCoverModel dem, final Product product) {
         this.product = product;
         this.band = product.getBandAt(0);
         this.bandWidth = band.getRasterWidth();
         noDataValue = dem.getDescriptor().getNoDataValue();
-        objectArray = new float[band.getRasterHeight() + 1][];
     }
 
-    public final void clearCache() {
+    public final synchronized void clearCache() {
         if (objectArray != null) {
             Arrays.fill(objectArray, 0, objectArray.length, null);
         }
@@ -48,8 +47,11 @@ public class BaseLandCoverTile implements LandCoverTile {
         return product.getFileLocation();
     }
 
-    public final float getSample(final int pixelX, final int pixelY) throws Exception {
-
+    /** caches every line read until {@link #clearCache()}: for the (deprecated) {@link AbstractLandCoverModel} only */
+    public final synchronized float getSample(final int pixelX, final int pixelY) throws Exception {
+        if (objectArray == null) {
+            objectArray = new float[band.getRasterHeight()][];
+        }
         float[] line = objectArray[pixelY];
         if (line == null) {
             line = band.readPixels(0, pixelY, bandWidth, 1, new float[bandWidth], ProgressMonitor.NULL);
@@ -58,7 +60,7 @@ public class BaseLandCoverTile implements LandCoverTile {
         return line[pixelX];
     }
 
-    public void dispose() {
+    public synchronized void dispose() {
         clearCache();
         if (product != null) {
             product.dispose();

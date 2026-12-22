@@ -126,12 +126,20 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
     }
 
     /** for tests: as if {@link #RETRY_DELAY_MS} had passed since the last failed attempt */
-    synchronized void forgetFailedAttempt() {
+    protected synchronized void forgetFailedAttempt() {
         lastFailedAttempt = 0;
     }
 
     public String getFileName() {
         return localFile.getName();
+    }
+
+    /**
+     * @return true if the last attempt found no local copy and the server answered that the file does not exist
+     * (HTTP 404/410 or FTP file-not-found): the content is not available, as opposed to a download that failed
+     */
+    protected final synchronized boolean isRemoteFileMissing() {
+        return !remoteFileExists && !localFileExists;
     }
 
     protected abstract DownloadableFile createContentFile(final File dataFile);
@@ -462,8 +470,8 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
         } catch (Exception e) {
             SystemUtils.LOG.warning(e.getMessage());
             if (ftp == null) {
-                unrecoverableError = false;      // allow to continue
-                remoteFileExists = false;
+                // allow to continue; not "the file does not exist": tried again later, see findFile
+                unrecoverableError = false;
                 throw new IOException("Failed to connect to FTP " + remoteURL.getHost() + '\n' + e.getMessage());
             }
             dispose();
