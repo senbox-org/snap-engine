@@ -43,6 +43,21 @@ public interface ForwardCoding {
     void initialize(GeoRaster geoRaster, boolean containsAntiMeridian, PixelPos[] poleLocations);
 
     /**
+     * Initializes the ForwardCoding and supplies whether invalid geo-positions have been detected at the geo-raster
+     * border. The default implementation preserves the existing initialization behaviour for implementations that do
+     * not need this information.
+     *
+     * @param geoRaster                     the geoRaster
+     * @param containsAntiMeridian          whether the data crosses the anti-meridian or not
+     * @param containsInvalidGeoPosAtBorder whether invalid geo-positions were detected at the geo-raster border
+     * @param poleLocations                 locations of the poles - o3 a leght zero array if no poles are contained in the data
+     */
+    default void initialize(GeoRaster geoRaster, boolean containsAntiMeridian, boolean containsInvalidGeoPosAtBorder,
+                            PixelPos[] poleLocations) {
+        initialize(geoRaster, containsAntiMeridian, poleLocations);
+    }
+
+    /**
      * A ForwardCoding shall be instanced only by {@link ComponentFactory} using a {@link String} key.
      * Such an instance must be able to return the key, in order to persist the ForwardCoding and recreate
      * such an instance via {@link ComponentFactory} if the {@link org.esa.snap.core.datamodel.Product} shall

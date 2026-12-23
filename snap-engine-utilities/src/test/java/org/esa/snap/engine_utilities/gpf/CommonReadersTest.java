@@ -1,19 +1,28 @@
 package org.esa.snap.engine_utilities.gpf;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.dataio.DecodeQualification;
 import org.esa.snap.core.dataio.ProductIOPlugInManager;
 import org.esa.snap.core.dataio.ProductReader;
 import org.esa.snap.core.dataio.ProductReaderPlugIn;
 import org.esa.snap.core.util.io.SnapFileFilter;
 import org.junit.Assume;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Locale;
 
 import static org.junit.Assert.*;
 
 public class CommonReadersTest {
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
 
     private static String format(final String name) {
         return CommonReaders.findCommonProductFormat(new File(name));
@@ -31,7 +40,7 @@ public class CommonReadersTest {
         assertEquals("GeoTIFF", format("image.TIFF"));
         assertNull(format("unknown.xyz"));
         assertNull("png is only routed for reading", format("quicklook.png"));
-        assertEquals("PNG", CommonReaders.findFormat("quicklook.png", true));
+        assertEquals("PNG", CommonReaders.findFormat(new File("quicklook.png"), true));
     }
 
     @Test
@@ -45,9 +54,8 @@ public class CommonReadersTest {
     @Test
     public void testCosmoSkyMedFallsBackToGeoTiffWithoutGdalReader() {
         // the GDAL-based COSMO reader is not registered in this module's tests: the image must still be readable
-        final String expected = isCosmoGdalRegistered() ? "CosmoSkymedGDAL" : "GeoTIFF";
-        assertEquals(expected, format("CSG_SSAR1_DGM_B_0101_STR_007_HH_RA_F_20200101.tif"));
-        assertEquals(expected, CommonReaders.findFormat("csks2_x.tif", true));
+        assertEquals("GeoTIFF", format("CSG_SSAR1_DGM_B_0101_STR_007_HH_RA_F_20200101.tif"));
+        assertEquals("GeoTIFF", CommonReaders.findFormat(new File("csks2_x.tif"), true));
         if (!isCosmoGdalRegistered()) {
             assertNull(format("CSG_X.attribs.xml"));
         }
@@ -78,7 +86,7 @@ public class CommonReadersTest {
         }
         try {
             assertEquals(S1_COG, format(S1_COG_ZIP));
-            assertEquals(S1_COG, CommonReaders.findFormat(S1_COG_ZIP.toLowerCase(), true));
+            assertEquals(S1_COG, CommonReaders.findFormat(new File(S1_COG_ZIP), true));
             // the other Sentinel-1 zips keep their readers
             assertEquals("SENTINEL-1", format("S1A_IW_GRDH_1SDV_20180719T002854_20180719T002919_022856_027A78_042A.zip"));
             assertEquals("SENTINEL-1 ETAD", format("S1A_IW_ETA__AXDV_X.zip"));
@@ -142,6 +150,69 @@ public class CommonReadersTest {
         @Override
         public SnapFileFilter getProductFileFilter() {
             return null;
+        }
+    }
+
+    private static final String COSMO = "CosmoSkymedGDAL";
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testCosmoGeoTiffNeedsItsMetadataFile() throws Exception {
+        final ProductIOPlugInManager registry = ProductIOPlugInManager.getInstance();
+        final ProductReaderPlugIn stub = isRegistered(COSMO) ? null : new FormatStubPlugIn(COSMO);
+        if (stub != null) {
+            registry.addReaderPlugIn(stub);
+        }
+        try {
+            final File image = tmp.newFile("CSG_SSAR1_X.IMG.tif");
+            assertEquals("no .attribs.xml", "GeoTIFF", CommonReaders.findCommonProductFormat(image));
+            tmp.newFile("CSG_SSAR1_X.attribs.xml");
+            assertEquals(COSMO, CommonReaders.findCommonProductFormat(image));
+            assertEquals(COSMO, CommonReaders.findFormat(image, true));
+            assertEquals(COSMO, format("CSG_SSAR1_X.attribs.xml"));
+            // a processed product exported to GeoTIFF: the COSMO reader would parse the image as XML
+            assertEquals("GeoTIFF", format("CSKS2_SCS_B_HI_09_HH_RA_SF_20200101_TC.tif"));
+        } finally {
+            if (stub != null) {
+                registry.removeReaderPlugIn(stub);
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testReadProductReportsTheErrorOfTheChosenReader() throws Exception {
+        final File broken = tmp.newFile("broken.dim");
+        Files.write(broken.toPath(), "not a product".getBytes(StandardCharsets.UTF_8));
+        try {
+            CommonReaders.readProduct(broken);
+            fail("used to return null");
+        } catch (IOException e) {
+            assertNotNull(e.getMessage());
+        }
+        assertNull("no reader for this name", CommonReaders.readProduct(tmp.newFile("unknown.xyz")));
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testCosmoMetadataFileIsFoundInAnyLetterCase() throws Exception {
+        final ProductIOPlugInManager registry = ProductIOPlugInManager.getInstance();
+        final ProductReaderPlugIn stub = isRegistered(COSMO) ? null : new FormatStubPlugIn(COSMO);
+        if (stub != null) {
+            registry.addReaderPlugIn(stub);
+        }
+        try {
+            // else the SAR metadata would be lost without a word
+            tmp.newFile("csg_b.attribs.xml");
+            assertEquals(COSMO, CommonReaders.findCommonProductFormat(tmp.newFile("csg_b.img.tif")));
+            tmp.newFile("CSG_D.attribs.xml");
+            assertEquals(COSMO, CommonReaders.findCommonProductFormat(tmp.newFile("CSG_D.IMG.TIF")));
+            tmp.newFile("CSG_E.ATTRIBS.XML");
+            assertEquals(COSMO, CommonReaders.findCommonProductFormat(tmp.newFile("CSG_E.IMG.tif")));
+        } finally {
+            if (stub != null) {
+                registry.removeReaderPlugIn(stub);
+            }
         }
     }
 }

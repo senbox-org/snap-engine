@@ -24,16 +24,23 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.FileTime;
+import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
@@ -44,6 +51,7 @@ public class ZipUtils {
 
     private final static String[] extList = {".zip", ".gz", ".z"};
     private static final int BUFFER_SIZE = 64 * 1024;
+    private static final int MOVE_ATTEMPTS = 10;
 
     public static boolean isZipped(final File file) {
         final String name = file.getName().toLowerCase(Locale.ROOT);
@@ -147,8 +155,10 @@ public class ZipUtils {
      * Extracts a zip archive.
      * <p>
      * Every entry must resolve inside {@code destination} (entries with {@code ..} or absolute paths are rejected with
-     * an IOException). Files that already exist with the entry's size are kept; other files are written to a temporary
-     * file first and moved into place, so an interrupted extraction never leaves a truncated file behind.
+     * an IOException). Files that already exist with the entry's size are kept. All others are first written to a
+     * temporary folder in {@code destination}, where their checksums are verified, and only moved into place when the
+     * whole archive is good: a damaged one (ZipException) leaves nothing behind. Several threads or processes may
+     * extract the same archive at the same time.
      * Total size and entry count are limited by {@link ExtractionLimits}.
      *
      * @param keepFolderStructure true to recreate the archive's folders; false to put every file directly into
@@ -166,6 +176,9 @@ public class ZipUtils {
         Files.createDirectories(destination);
         final byte[] buffer = new byte[BUFFER_SIZE];
         final Set<Path> written = new HashSet<>();
+        final List<Path> folders = new ArrayList<>();
+        final Map<Path, Path> extracted = new LinkedHashMap<>();   // target -> temporary file
+        Path staging = null;
         try (ZipFile zipFile = new ZipFile(sourceFile.toFile())) {
             final Enumeration<? extends ZipEntry> entries = zipFile.entries();
             while (entries.hasMoreElements()) {
@@ -180,7 +193,7 @@ public class ZipUtils {
                 }
                 if (entry.isDirectory()) {
                     if (keepFolderStructure) {
-                        Files.createDirectories(entryPath);
+                        folders.add(entryPath);
                     }
                     continue;
                 }
@@ -193,21 +206,80 @@ public class ZipUtils {
                     limits.addBytes(entry.getSize());
                     continue;
                 }
-                Files.createDirectories(target.getParent());
-                // short temporary name: <name><random>.part could exceed the 255 character limit for long names
-                final Path tmp = Files.createTempFile(target.getParent(), "unz", ".part");
-                try {
-                    try (InputStream inputStream = zipFile.getInputStream(entry);
-                         OutputStream out = Files.newOutputStream(tmp)) {
-                        int read;
-                        while ((read = inputStream.read(buffer)) > 0) {
-                            limits.addBytes(read);
-                            out.write(buffer, 0, read);
-                        }
+                if (staging == null) {
+                    staging = Files.createTempDirectory(destination, "unz");
+                }
+                // not Files.createTempFile: its owner-only permissions would stay on the extracted file
+                final Path tmp = staging.resolve(Integer.toString(extracted.size()));
+                extracted.put(target, tmp);
+                final CRC32 crc = new CRC32();
+                try (InputStream inputStream = zipFile.getInputStream(entry);
+                     OutputStream out = Files.newOutputStream(tmp)) {
+                    int read;
+                    while ((read = inputStream.read(buffer)) > 0) {
+                        limits.addBytes(read);
+                        crc.update(buffer, 0, read);
+                        out.write(buffer, 0, read);
                     }
-                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
-                } finally {
-                    Files.deleteIfExists(tmp);
+                }
+                // ZipFile, unlike ZipInputStream, does not compare it
+                if (entry.getCrc() != -1 && entry.getCrc() != crc.getValue()) {
+                    throw new ZipException("Wrong checksum of entry " + entry.getName() + " in " + sourceFile);
+                }
+            }
+            for (Path folder : folders) {
+                Files.createDirectories(folder);
+            }
+            for (Map.Entry<Path, Path> e : extracted.entrySet()) {
+                Files.createDirectories(e.getKey().getParent());
+                moveIntoPlace(e.getValue(), e.getKey());
+            }
+        } finally {
+            if (staging != null) {
+                for (Path tmp : extracted.values()) {
+                    deleteTemporary(tmp);
+                }
+                deleteTemporary(staging);
+            }
+        }
+    }
+
+    /** a file that can't be deleted, e.g. held by a virus scanner, must not hide the result of the extraction */
+    private static void deleteTemporary(final Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            SystemUtils.LOG.warning("Unable to delete temporary " + path + ": " + e);
+        }
+    }
+
+    /**
+     * Moves a complete file to its place, where another thread or process may be putting the same file: on Windows
+     * the move then fails, although the file is (or in a moment will be) there.
+     */
+    private static void moveIntoPlace(final Path source, final Path target) throws IOException {
+        final long size = Files.size(source);
+        for (int attempt = 1; ; attempt++) {
+            if (Files.isRegularFile(target) && Files.size(target) == size) {
+                return;
+            }
+            try {
+                try {
+                    // never a moment without the file, for those who already use it
+                    Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+                return;
+            } catch (IOException e) {
+                if (attempt == MOVE_ATTEMPTS || Files.isDirectory(target)) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(10L * attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
                 }
             }
         }

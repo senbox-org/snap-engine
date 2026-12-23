@@ -454,3 +454,70 @@ All round-4 fixes are verified correct and reachable. Minors, not changed:
   - The missing `remote_contentVersion.txt` on step.esa.int is server-side: archives are not version-checked, and a local archive is used when present.
 - **microwave `NorthArrowComponent` (microwave c1fadcc52):** the image-space angle in radians was passed as a heading in degrees, so the arrow was up to 3.14° off north (0.52° on an image rotated by 30°). The heading is now 0°. NorthArrowComponentTest fails on the old code.
 - Tested: sar-io-ephemeris, sar-op-calibration and sar-op-sentinel1, with their dependencies, against the new jar: all pass.
+
+### 2026-12-22: review round 6 (5 reviewers) and its fixes
+
+**Fixed (2 blockers, 4 majors from this branch, 2 older majors)**
+- **BLOCKER, `VirtualDirTgz`:** since round 3 a tar with an entry name that is invalid on Windows (`:` in EnMAP time stamps) could not be read at all; the name cleaning was unreachable. Names are cleaned again, and still confined.
+- **BLOCKER, mosaics across the antimeridian** lost products silently. Two causes:
+  - `computeImageGeoBoundary(Product[])` stored corner longitudes in -180..180 next to a 0..360 boundary.
+  - microwave `MosaicOp` asked source geocodings for longitudes beyond 180. This needs the microwave-toolbox branch of the same name (`TestMosaicAntimeridian`).
+- **`CommonReaders`:**
+  - A COSMO-SkyMed GeoTIFF goes to the COSMO reader only as `x.IMG.tif` with `x.attribs.xml` next to it. Exported `CSK*.tif` files open again through `CommonReaders` (everywhere else only since round 7).
+  - `readProduct` throws the chosen reader's error instead of returning null when no other reader accepts the file.
+- **`VirtualDirTgz`:** compressed tars in the old V7 format (no "ustar" magic) are read as tars again.
+- **`ZipUtils.unzip`:** extracted files get the default permissions on Linux/macOS, not owner-only. Same for the colour palettes in `BaseProductReaderPlugIn`.
+- **`DownloadableArchive`:** a damaged orbit/auxcal archive is discarded and downloaded again; it used to block the download forever.
+- **`DownloadableContentImpl`:** only a damaged zip is discarded. A local error (disk full, cache not writable) keeps the archive and doesn't download it again.
+
+**Corrections to earlier notes**
+- Plain tars starting with "BZh": master fails on them too, so this is not a regression.
+- optical-toolbox has its own copies of some classes, but about 30 of its files use the engine's `BaseProductReaderPlugIn`, `VirtualDirEx` or `VirtualDirTgz`: run its tests as well.
+- `TestProcessorTest` doesn't cover "a reader per file": all its files are DIMAP.
+
+**Open**
+- `FtpDownloader` writes to the final file name and doesn't check the size, so a truncated file can stay.
+- `ReaderUtils.addGeoCoding` interpolates corner longitudes through 0 for scenes crossing the antimeridian (as on master).
+- `TestUtils.comparePixels` has an absolute tolerance of 1e-4: too wide for S1 GRD sigma0 (~2e-7).
+- `StackUtils.getProductTimes` skips a secondary without a time, which shifts the later ones.
+- `AbstractMetadataIO` stores 0 for a value it logs as skipped.
+- `snap-installer/snap.auxdata.properties` (Docker image) still has the old http URLs and DORIS/PRARE paths.
+
+### 2026-12-22: review round 7 (3 reviewers) and its fixes
+
+**Fixed: defects of round 6**
+- **BLOCKER, `VirtualDirTgz`:** a `.gz`/`.bz2` of 512 bytes or more that is not a tar threw an IllegalArgumentException (`TarUtils.verifyCheckSum` throws on ordinary data).
+- **`VirtualDirTgz`, Windows:** entries that differ only in invalid characters (`aa:b`, `aa_b`) got each other's content. The later one now gets a number appended. Only invalid characters are replaced, so a folder keeps one name.
+
+**Fixed: older defects of this branch**
+- **BLOCKER, `computeImageGeoBoundary(Product[])`:** any extent of 180 degrees or more counted as crossing the antimeridian, so global and wide mosaics collapsed. Crossing is now decided per product, along its border; otherwise the shortest range that holds all products is used. Apart from products closer to each other across 180 degrees, the tested mosaics are bit-identical to master.
+- **`ZipUtils.unzip`:** checksums are verified again (`ZipFile` doesn't). Nothing is put in place until the whole archive is good, and several threads or processes can extract the same archive on Windows. `DownloadableContentImpl` verifies the checksum of its entry as well.
+
+**Fixed: also wrong on master** (microwave-toolbox branch of the same name)
+- CreateStack with maximum extent lost pixels across the antimeridian. `MosaicOp` and `Collocator` now share the new `SourcePixelLocator`.
+- `MosaicOp` with "Weighted Average of Overlap" off gave an empty mosaic (since c322d2d7b). In overlaps the later product is now on top; the order used to change from run to run (`TestMosaicOverlap`).
+- The COSMO-SkyMed plug-in claimed every `csk*`/`csg*` GeoTIFF. It now needs the `.attribs.xml` file, in any letter case.
+
+**Decision:** `DownloadableArchive.getContentFiles` logs a damaged download and returns, as on master: the calibrators and orbit readers then try their fallbacks or report the missing file.
+
+**Open**
+- `VirtualDirTgz`: an entry named like `T:00/x` (one letter, then a colon) still makes the whole archive unreadable.
+- `DownloadableArchive`: if another process replaces a damaged archive at the same moment, the new one can be discarded.
+
+### 2026-12-22: review round 8 (3 reviewers) and its fixes
+
+**Fixed: defects of round 7**
+- **`SourcePixelLocator`/`Collocator`:** a geocoding that can't compute pixel positions (e.g. damaged tie points) gave misplaced data; it is an error again.
+- **`ZipUtils.unzip`:** its temporary folder could be taken for the orbit file by a parallel job. `PrareOrbitReader` now looks at files only. A failed cleanup no longer hides a damaged archive, and a damaged archive leaves no empty folders.
+- **`computeImageGeoBoundary(Product[])`:** a `SceneProperties` used again (mosaic dialog) kept the corners of the earlier products.
+
+**Fixed: also wrong on master**
+- `GPF.createProduct(name, parameters, Product...)` passed the products to the operator in hash order.
+- microwave `MosaicOp`: a product without the band shifted the products after it.
+
+**Tests:** `TestMosaic.testAllOff` and `testGradientDomain` are enabled again (they need the test data). The CreateStack test checks positions, not only counts. Tests added since round 6 are tagged SNAP-4407. The real-data tests need `-Dtests.data.dir`.
+
+**Open (all on master too)**
+- `gpt SAR-Mosaic a b ...` with 10 or more sources: `CommandLineArgs` sorts them as text, so ".10" comes before ".2".
+- microwave `MosaicOp`: bands are matched by index instead of name; scaled bands are written raw; above 2^31 pixels the mosaic is cropped instead of made coarser.
+- microwave `CosmoSkymedGDALProductDirectory` reads every `.tif` of the folder, so an exported one next to the original makes the original unreadable.

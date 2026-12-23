@@ -34,7 +34,7 @@ public class TestData {
     }
 
     public static GeoRaster get_AMSUB() {
-        return new GeoRaster(AMSUB.AMSUB_ANTI_MERID_LON, AMSUB.AMSUB_ANTI_MERID_LAT, null, null,
+        return new GeoRaster(AMSUB.AMSUB_ANTI_MERID_LON.clone(), AMSUB.AMSUB_ANTI_MERID_LAT.clone(), null, null,
                              31, 31, 48.0);
     }
 

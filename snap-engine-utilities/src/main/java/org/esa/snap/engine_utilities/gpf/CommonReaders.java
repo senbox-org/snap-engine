@@ -18,6 +18,7 @@ import java.util.Locale;
 public class CommonReaders {
 
     private static final String COSMO_GDAL = "CosmoSkymedGDAL";
+    private static final String COSMO_IMAGE_EXT = ".img.tif";
     private static final String SENTINEL1_COG = "SENTINEL-1 COG";
 
     private static ProductReaderPlugIn getReaderPlugIn(final String format) {
@@ -33,16 +34,36 @@ public class CommonReaders {
     /**
      * Reads a product with the reader chosen from its file name, and with {@link ProductIO#readProduct(File)} when no
      * reader is chosen or the chosen one fails.
+     *
+     * @return the product, or null if no reader is chosen from the file name and none accepts the file
+     * @throws IOException if the chosen reader failed and no other reader can read the file
      */
     public static Product readProduct(final File file) throws IOException {
-        Product product = null;
+        Exception commonReaderError = null;
         try {
-            product = CommonReaders.readCommonProductReader(file);
+            final Product product = CommonReaders.readCommonProductReader(file);
+            if (product != null) {
+                return product;
+            }
         } catch (IOException | RuntimeException e) {
             SystemUtils.LOG.fine("Common reader failed for " + file + ", trying all readers: " + e.getMessage());
+            commonReaderError = e;
         }
-        if(product == null) {
+        final Product product;
+        try {
             product = ProductIO.readProduct(file);
+        } catch (IOException | RuntimeException e) {
+            if (commonReaderError != null && commonReaderError != e) {
+                e.addSuppressed(commonReaderError);
+            }
+            throw e;
+        }
+        if (product == null && commonReaderError != null) {
+            // no other reader accepts the file: report why the right one failed
+            if (commonReaderError instanceof IOException) {
+                throw (IOException) commonReaderError;
+            }
+            throw new IOException("Unable to read " + file + ": " + commonReaderError.getMessage(), commonReaderError);
         }
         return product;
     }
@@ -55,7 +76,7 @@ public class CommonReaders {
      * @throws java.io.IOException if can't be read
      */
     public static Product readCommonProductReader(final File file) throws IOException {
-        final String format = findFormat(file.getName().toLowerCase(Locale.ROOT), true);
+        final String format = findFormat(file, true);
         if (format == null) {
             return null;
         }
@@ -84,17 +105,18 @@ public class CommonReaders {
      * @return the product format or null
      */
     public static String findCommonProductFormat(final File file) {
-        return findFormat(file.getName().toLowerCase(Locale.ROOT), false);
+        return findFormat(file, false);
     }
 
     /**
      * The one place where file names are mapped to formats, for both {@link #readCommonProductReader(File)} and
      * {@link #findCommonProductFormat(File)}.
      *
-     * @param filename     lower-case file name
+     * @param file         the file; only COSMO-SkyMed GeoTIFFs are looked up on disk, for their metadata file
      * @param includeImage also map png images
      */
-    static String findFormat(final String filename, final boolean includeImage) {
+    static String findFormat(final File file, final boolean includeImage) {
+        final String filename = file.getName().toLowerCase(Locale.ROOT);
         if (filename.endsWith(".dim")) {
             return "BEAM-DIMAP";
         } else if (filename.endsWith(".n1") || filename.endsWith(".e1") || filename.endsWith(".e2")) {
@@ -112,8 +134,9 @@ public class CommonReaders {
             // sidecar .attribs.xml - they must go through the COSMO-specific
             // reader, not the generic GeoTIFF reader, to get a populated
             // metadata root (start/end times, orbit vectors, etc.). Without that
-            // reader (no GDAL), the generic GeoTIFF reader still reads the image.
-            if (isCosmoSkyMed(filename) && isRegistered(COSMO_GDAL)) {
+            // reader (no GDAL) or without the sidecar (e.g. a processed product
+            // exported to GeoTIFF), the generic GeoTIFF reader reads the image.
+            if (isCosmoSkyMed(filename) && hasCosmoMetadataFile(file) && isRegistered(COSMO_GDAL)) {
                 return COSMO_GDAL;
             }
             return "GeoTIFF";
@@ -145,6 +168,28 @@ public class CommonReaders {
     /** CSG_..., CSK_... and the first-generation CSKS1_ ... CSKS4_ names */
     static boolean isCosmoSkyMed(final String lowerCaseName) {
         return lowerCaseName.startsWith("csk") || lowerCaseName.startsWith("csg_");
+    }
+
+    /**
+     * x.IMG.tif with x.attribs.xml next to it (in any letter case): the only GeoTIFF naming the COSMO-SkyMed reader
+     * can handle
+     */
+    private static boolean hasCosmoMetadataFile(final File file) {
+        final String name = file.getName();
+        if (!name.toLowerCase(Locale.ROOT).endsWith(COSMO_IMAGE_EXT)) {
+            return false;
+        }
+        final String metadataName = name.substring(0, name.length() - COSMO_IMAGE_EXT.length()) + ".attribs.xml";
+        final File folder = file.getAbsoluteFile().getParentFile();
+        if (new File(folder, metadataName).isFile()) {
+            return true;
+        }
+        final String[] others = folder.list((dir, other) -> other.equalsIgnoreCase(metadataName));
+        if (others != null && others.length > 0) {
+            return true;
+        }
+        SystemUtils.LOG.warning("No " + metadataName + " next to " + file + ": it is read without its SAR metadata");
+        return false;
     }
 
     /** Sentinel-1 GRD products in cloud-optimised GeoTIFF, named ..._GRDH_..._COG.SAFE.zip */
