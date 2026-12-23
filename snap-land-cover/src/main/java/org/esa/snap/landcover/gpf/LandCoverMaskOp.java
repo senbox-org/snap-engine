@@ -16,6 +16,7 @@
 package org.esa.snap.landcover.gpf;
 
 import com.bc.ceres.core.ProgressMonitor;
+import com.bc.ceres.multilevel.MultiLevelImage;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
@@ -37,9 +38,11 @@ import org.esa.snap.core.jexp.Term;
 import org.esa.snap.core.jexp.WritableNamespace;
 import org.esa.snap.core.jexp.impl.ParserImpl;
 import org.esa.snap.core.util.ProductUtils;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.engine_utilities.gpf.OperatorUtils;
 
 import java.awt.Rectangle;
+import java.awt.image.Raster;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -78,6 +81,7 @@ public final class LandCoverMaskOp extends Operator {
     private boolean includeOtherBands = false;
 
     private Map<Band, Band> srcBandMap = new HashMap<>();
+    private final java.util.Set<Band> bandsWithoutValidMask = new java.util.HashSet<>();
     private Map<Band, String> expressionMap = new HashMap<>();
 
     /**
@@ -137,9 +141,11 @@ public final class LandCoverMaskOp extends Operator {
         }
 
         final Band[] sourceBands = OperatorUtils.getSourceBands(sourceProduct, sourceBandNames, false);
+        final boolean bandsGiven = sourceBandNames != null && sourceBandNames.length > 0;
         for (Band srcBand : sourceBands) {
+            // a band the user names is masked, whatever its name; else the land cover bands are left out
             if (srcBand.getName().equals(landCoverBand) ||
-                    srcBand.getName().startsWith(AddLandCoverOp.DEFAULT_BAND_NAME)) {
+                    !bandsGiven && srcBand.getName().startsWith(AddLandCoverOp.DEFAULT_BAND_NAME)) {
                 continue;
             }
             final String targetBandName = srcBand.getName() + "_masked";
@@ -149,7 +155,9 @@ public final class LandCoverMaskOp extends Operator {
                     srcBand.getRasterHeight());
 
             targetBand.setUnit(srcBand.getUnit());
-            targetBand.setNoDataValue(srcBand.getNoDataValue());
+            // without a no-data value of the source, NaN where possible: its default 0 may be a valid value
+            targetBand.setNoDataValue(!srcBand.isNoDataValueUsed() && ProductData.isFloatingPointType(srcBand.getDataType())
+                    ? Double.NaN : srcBand.getNoDataValue());
             targetBand.setNoDataValueUsed(true);
             // the expression works on geophysical values: with the source scaling they are stored unchanged
             targetBand.setScalingFactor(srcBand.getScalingFactor());
@@ -157,8 +165,19 @@ public final class LandCoverMaskOp extends Operator {
             targetBand.setLog10Scaled(srcBand.isLog10Scaled());
             targetProduct.addBand(targetBand);
 
+            final String validExpression = srcBand.getValidPixelExpression();
+            if (validExpression != null && !validExpression.trim().isEmpty()
+                    && !sourceProduct.isCompatibleBandArithmeticExpression(validExpression)) {
+                // e.g. a subset without the flag band
+                SystemUtils.LOG.warning(getId() + ": the valid-pixel expression '" + validExpression + "' of band " +
+                        srcBand.getName() + " cannot be evaluated in the source product and is ignored");
+                bandsWithoutValidMask.add(srcBand);
+            }
             srcBandMap.put(targetBand, srcBand);
             expressionMap.put(targetBand, createExpression(srcBand));
+        }
+        if (srcBandMap.isEmpty()) {
+            throw new OperatorException("No band to mask: select a band other than the land cover band");
         }
     }
 
@@ -211,6 +230,11 @@ public final class LandCoverMaskOp extends Operator {
                 symbol.setData(symbol.getSource() == RasterDataSymbol.RAW ? tile.getRawSamples() : getGeophysicalSamples(tile));
             }
 
+            // the samples do not tell the pixels that the source excludes by its valid-pixel expression
+            final Band srcBand = srcBandMap.get(targetBand);
+            final MultiLevelImage validMask = bandsWithoutValidMask.contains(srcBand) ? null : srcBand.getValidMaskImage();
+            final Raster valid = validMask == null ? null : validMask.getData(rect);
+
             final ProductData targetData = targetTile.getDataBuffer();
             final double rawNoData = targetBand.getNoDataValue();
             final boolean isInteger = targetBand.getDataType() < ProductData.TYPE_FLOAT32;
@@ -221,7 +245,7 @@ public final class LandCoverMaskOp extends Operator {
                 for (int x = rect.x; x < rect.x + rect.width; x++) {
                     env.setElemIndex(pixelIndex);
 
-                    final double val = term.evalD(env);
+                    final double val = valid != null && valid.getSample(x, y, 0) == 0 ? Double.NaN : term.evalD(env);
                     double raw = rawNoData;
                     if (!Double.isNaN(val)) {
                         raw = targetBand.isScalingApplied() ? targetBand.scaleInverse(val) : val;

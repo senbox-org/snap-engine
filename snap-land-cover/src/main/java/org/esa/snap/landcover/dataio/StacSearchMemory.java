@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Properties;
@@ -39,6 +40,7 @@ import java.util.UUID;
 final class StacSearchMemory {
 
     static final String FILE_NAME = "stac_searches.properties";
+    static final int MAX_SEARCHES = 1000;
     private static final String SEPARATOR = "|";   // not allowed in file names
 
     private StacSearchMemory() {
@@ -62,9 +64,21 @@ final class StacSearchMemory {
         if (names.equals(searches.setProperty(key(aoi), names))) {
             return;
         }
+        if (searches.size() > MAX_SEARCHES) {
+            final String current = key(aoi);
+            // first the searches whose files are gone, then any
+            searches.entrySet().removeIf(e -> !e.getKey().equals(current)
+                    && Arrays.stream(e.getValue().toString().split("\\|")).anyMatch(n -> !new File(folder, n).isFile()));
+            for (Iterator<Object> it = searches.keySet().iterator(); it.hasNext() && searches.size() > MAX_SEARCHES; ) {
+                if (!it.next().equals(current)) {
+                    it.remove();
+                }
+            }
+        }
         Path part = null;
         try {
-            part = Files.createTempFile(folder.toPath(), "stac_searches", ".part");
+            // java.io: a file made by Files.createTempFile could be read by its owner only
+            part = File.createTempFile("stac_searches", ".part", folder).toPath();
             try (Writer writer = Files.newBufferedWriter(part, StandardCharsets.UTF_8)) {
                 searches.store(writer, "The files of each area searched, used when the catalog can't be reached");
             }

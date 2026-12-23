@@ -87,6 +87,19 @@ public final class EarthGravitationalModel96 implements GeoidModel {
     // After this many failed loads the failure is final for the session (see EarthGravitationalModel2008)
     static final int MAX_LOAD_ATTEMPTS = EarthGravitationalModel2008.MAX_LOAD_ATTEMPTS;
     private static int failedLoads = 0;
+    private static File installDir = null;          // null: <SNAP auxdata>/dem/egm96
+    private static EarthGravitationalModel2008.ZipFetcher fetcher = EarthGravitationalModel96::downloadZip;
+
+    /** Non-API: points the singleton at another folder and fetcher, and forgets any loaded grid or failure. */
+    static synchronized void resetForTests(final File dir, final EarthGravitationalModel2008.ZipFetcher zipFetcher) {
+        installDir = dir;
+        fetcher = zipFetcher != null ? zipFetcher : EarthGravitationalModel96::downloadZip;
+        theInstance = null;
+        loadFailure = null;
+        loadFailureTime = 0L;
+        failedLoads = 0;
+        retryIntervalMs = EarthGravitationalModel2008.RETRY_INTERVAL_MS;
+    }
 
     // assigned under the lock, so concurrent first calls (every DEM tile thread) load the grid only once
     private static synchronized void create() throws IOException {
@@ -119,23 +132,22 @@ public final class EarthGravitationalModel96 implements GeoidModel {
     }
 
     private EarthGravitationalModel96() throws IOException {
-        final File demInstallDir = new File(SystemUtils.getAuxDataPath().resolve("dem").toFile(), "egm96");
+        final File demInstallDir = installDir != null ? installDir
+                : new File(SystemUtils.getAuxDataPath().resolve("dem").toFile(), "egm96");
         if (!demInstallDir.isDirectory() && !demInstallDir.mkdirs() && !demInstallDir.isDirectory()) {
             throw new IOException("Unable to create " + demInstallDir);
         }
         final File targetZipFile = new File(demInstallDir, ZIPNAME);
         File localZipFile = targetZipFile;
         if (!localZipFile.exists()) {
-            localZipFile = downloadZip(targetZipFile);
+            localZipFile = fetcher.fetch(targetZipFile);
         }
         try {
             loadFromZip(localZipFile);
         } catch (IOException corrupt) {
-            SystemUtils.LOG.warning("Discarding unreadable " + localZipFile + ": " + corrupt.getMessage());
-            if (!localZipFile.delete()) {
-                throw corrupt;
-            }
-            loadFromZip(downloadZip(targetZipFile));
+            // replaced by the download only when that is complete: the read error may be a passing one
+            SystemUtils.LOG.warning("Replacing unreadable " + localZipFile + ": " + corrupt.getMessage());
+            loadFromZip(fetcher.fetch(targetZipFile));
         }
     }
 

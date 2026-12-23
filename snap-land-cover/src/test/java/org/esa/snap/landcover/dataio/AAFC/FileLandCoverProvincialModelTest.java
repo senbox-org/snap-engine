@@ -15,6 +15,7 @@
  */
 package org.esa.snap.landcover.dataio.AAFC;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.dataop.resamp.Resampling;
@@ -40,6 +41,7 @@ public class FileLandCoverProvincialModelTest {
     public TemporaryFolder tmp = new TemporaryFolder();
 
     @Test
+    @STTM("SNAP-4411")
     public void testProvinceOfFile() {
         assertEquals(Province.AB, FileLandCoverProvincialModel.getProvinceOfFile("AAFC_2014_CI_AB_30m_v1_TIF.zip"));
         assertEquals(Province.NL, FileLandCoverProvincialModel.getProvinceOfFile("ACGEO_2015_CI_NFL_30m_v2_TIF.zip"));
@@ -49,6 +51,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCandidatesNearBorders() {
         // western Quebec: used to try Ontario and New Brunswick only
         assertTrue(FileLandCoverProvincialModel.getCandidateProvinces(48.3, -79.0).contains(Province.QC));
@@ -58,6 +61,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFallsThroughToTheProvinceWithData() throws Exception {
         // both files cover the position; the Ontario one has no data there
         final File on = LandCoverTestFiles.writeTiff(tmp.newFile("lc_on.tif"), 10, 48.35, -79.05, ProductData.TYPE_UINT8, 0.0, 0);
@@ -70,6 +74,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testEachProvinceUsesItsOwnPixelPosition() throws Exception {
         // the Quebec file has another grid: column 30 holds 147, its other columns 1
         final File on = LandCoverTestFiles.writeTiff(tmp.newFile("lc_on.tif"), 10, 48.35, -79.05, ProductData.TYPE_UINT8, 0.0, 0);
@@ -84,6 +89,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFileOfAnUnknownProvince() throws Exception {
         final File file = new File(tmp.getRoot(), "canada.tif");
         try {
@@ -96,6 +102,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testDisposeBeforeUse() throws Exception {
         final File on = new File(tmp.getRoot(), "lc_on.tif");
         new FileLandCoverProvincialModel(new FileLandCoverModelDescriptor(on), new File[]{on},
@@ -103,12 +110,14 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testYukon() {
         assertEquals(Province.YT, FileLandCoverProvincialModel.getProvinceOfFile("aci_2025_yt_v1.zip"));
         assertTrue(FileLandCoverProvincialModel.getCandidateProvinces(60.8, -135.5).contains(Province.YT));
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCropMapIsReadInsteadOfItsConfidence() throws Exception {
         // the archives of 2025 list the confidence raster first
         final File confidence = LandCoverTestFiles.writeTiff(tmp.newFile("aci_2025_on_confidence_v1.tif"), 10, 48.35, -79.05,
@@ -126,6 +135,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testArchiveWithOneRaster() throws Exception {
         final File map = LandCoverTestFiles.writeTiff(tmp.newFile("anything.tif"), 10, 48.35, -79.05,
                 ProductData.TYPE_UINT8, null, 147);
@@ -138,6 +148,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testArchiveWithoutCropMap() throws Exception {
         final File confidence = LandCoverTestFiles.writeTiff(tmp.newFile("aci_2025_on_confidence_v1.tif"), 10, 48.35, -79.05,
                 ProductData.TYPE_UINT8, null, 88);
@@ -150,6 +161,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testUndeclaredBackgroundIsNoData() throws Exception {
         // 0 is not declared as no-data in the AAFC files; it must not hide the neighbouring province
         final File on = zip("aci_2024_on_v2.zip", LandCoverTestFiles.writeTiff(tmp.newFile("on.tif"), 10, 48.35, -79.05,
@@ -178,6 +190,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testAProvinceThatFailsDoesNotHideTheOthers() throws Exception {
         final GeoPos pos = new GeoPos(48.3, -79.0);
         assertEquals("tried first", Province.ON, FileLandCoverProvincialModel.getCandidateProvinces(pos.lat, pos.lon).get(0));
@@ -198,6 +211,7 @@ public class FileLandCoverProvincialModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testReadAfterDispose() throws Exception {
         final File qc = LandCoverTestFiles.writeTiff(tmp.newFile("lc_qc.tif"), 10, 48.35, -79.05, ProductData.TYPE_UINT8, 0.0, 147);
         final FileLandCoverProvincialModel model = new FileLandCoverProvincialModel(

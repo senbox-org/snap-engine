@@ -179,6 +179,7 @@ public class DownloadableContentTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFailedFtpConnectionIsNotAMissingFile() throws Exception {
         final File dir = contentFolder("auxFtp");
         // the host name can't be resolved

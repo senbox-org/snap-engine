@@ -15,6 +15,7 @@
  */
 package org.esa.snap.landcover.dataio;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.ColorPaletteDef;
 import org.esa.snap.core.datamodel.ImageInfo;
 import org.esa.snap.core.datamodel.IndexCoding;
@@ -41,6 +42,7 @@ import static org.junit.Assert.*;
 public class LandCoverDescriptorsTest {
 
     @Test
+    @STTM("SNAP-4411")
     public void testAllDescriptors() throws Exception {
         final LandCoverModelDescriptor[] descriptors = LandCoverModelRegistry.getInstance().getAllDescriptors();
         // one that can't be loaded is only logged
@@ -76,6 +78,7 @@ public class LandCoverDescriptorsTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCropLegend() {
         final IndexCoding coding = new AESBEOS2018CropModelDescriptor().getIndexCoding();
         final Set<Integer> codes = new HashSet<>();
@@ -99,6 +102,7 @@ public class LandCoverDescriptorsTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testAnnualCropInventories() throws Exception {
         for (int year = 2009; year <= 2025; year++) {
             final LandCoverModelDescriptor d = LandCoverModelRegistry.getInstance().getDescriptor("AAFC Canada " + year + (year <= 2010 ? " Prairies Crop" : " Crop"));
@@ -131,6 +135,7 @@ public class LandCoverDescriptorsTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testSoil90m() throws Exception {
         for (String name : new String[]{"Sand", "Clay"}) {
             final LandCoverModelDescriptor d = LandCoverModelRegistry.getInstance().getDescriptor("AAFC Canada " + name + " Pct 90m");
@@ -145,6 +150,7 @@ public class LandCoverDescriptorsTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFactoryResampling() {
         final LandCoverModelDescriptor classes = LandCoverModelRegistry.getInstance().getDescriptor("GLC2000");
         final LandCoverModelDescriptor percent = LandCoverModelRegistry.getInstance().getDescriptor("AAFC Canada Sand Pct");

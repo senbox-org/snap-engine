@@ -8,9 +8,11 @@ import org.esa.snap.dem.dataio.GeoidModel;
 import org.esa.snap.runtime.Config;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Consumer;
@@ -233,9 +235,9 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
     }
 
     /**
-     * Receives failures to read the tile's own data from its source while the tile is not disposed (from the
-     * {@value #READ_FAILURES_BEFORE_REPORT}th on), i.e. a cached
-     * file whose header is valid but whose data is truncated or corrupt. Other failures of a block load (the geoid,
+     * Receives failures to read the tile's own data from its source while the tile is not disposed (after
+     * {@value #READ_ATTEMPTS} attempts), i.e. a cached
+     * file whose header is valid but whose data is corrupt. Other failures of a block load (the geoid,
      * cancellation) are not passed on. Called without this tile's lock held.
      */
     public void setReadFailureHandler(final Consumer<Exception> handler) {
@@ -244,10 +246,22 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
 
     private volatile Consumer<Exception> readFailureHandler;
 
-    // A single failed read can be transient (network share, antivirus lock): the file is reported unreadable
-    // only once its data failed to read this many times
-    static final int READ_FAILURES_BEFORE_REPORT = 2;
-    private final AtomicInteger unreadableReads = new AtomicInteger();
+    // A single failed read can be transient (network share, antivirus lock): the read is repeated at once, so that
+    // also a run that stops at its first error gets the file repaired
+    static final int READ_ATTEMPTS = 2;
+    private static final long READ_RETRY_DELAY_MILLIS = 200;
+    // A block that failed is not read again for this long: the tile may stay in use for its other blocks
+    private static final long FAILED_BLOCK_NANOS = TimeUnit.MINUTES.toNanos(1);
+    private final Map<Integer, FailedBlock> failedBlocks = new ConcurrentHashMap<>();
+
+    private static final class FailedBlock {
+        final Exception failure;
+        final long nanos = System.nanoTime();
+
+        FailedBlock(final Exception failure) {
+            this.failure = failure;
+        }
+    }
 
     /** A failure of {@code source.readRows}: the cached file itself cannot be read. */
     static final class UnreadableTileDataException extends IOException {
@@ -257,11 +271,28 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
     }
 
     private float loadBlockAndGetSample(final int blockIndex, final int pixelX, final int pixelY) throws Exception {
+        final FailedBlock failed = failedBlocks.get(blockIndex);
+        if (failed != null) {
+            if (System.nanoTime() - failed.nanos < FAILED_BLOCK_NANOS) {
+                throw failed.failure;
+            }
+            failedBlocks.remove(blockIndex, failed);
+        }
+        if (useDEMGravitationalModel) {
+            // may download the geoid grid: not while holding this tile's lock, for which an eviction would wait
+            CopernicusElevationModel.geoidOf(demModel);
+        }
         try {
             return loadBlockAndGetSampleLocked(blockIndex, pixelX, pixelY);
+        } catch (NullPointerException | ClassCastException e) {
+            if (!disposed && failedBlocks.put(blockIndex, new FailedBlock(e)) == null) {
+                SystemUtils.LOG.log(Level.SEVERE, "Copernicus DEM tile " + tileXIndex + '/' + tileYIndex + " cannot be read", e);
+            }
+            throw e;
         } catch (UnreadableTileDataException e) {
             final Consumer<Exception> handler = readFailureHandler;
-            if (!disposed && handler != null && unreadableReads.incrementAndGet() >= READ_FAILURES_BEFORE_REPORT) {
+            // threads that waited for the lock fail with the same error; only the first reports it
+            if (!disposed && failedBlocks.put(blockIndex, new FailedBlock(e)) == null && handler != null) {
                 // outside the tile lock: the handler takes its ElevationFile's lock, which in turn
                 // disposes tiles (file lock, then tile lock)
                 handler.accept(e);
@@ -277,6 +308,10 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         }
         float[] block = blocks.get(blockIndex);
         if (block == null) {
+            final FailedBlock failed = failedBlocks.get(blockIndex);
+            if (failed != null) {
+                throw failed.failure;   // another thread failed while this one waited for the lock
+            }
             final int blockStartY = blockIndex * blockRows;
             block = loadRows(blockStartY, Math.min(blockRows, targetHeight - blockStartY));
             if (disposed) {
@@ -320,6 +355,7 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
             blocks.set(i, null);
             referenced.set(i, 0);
         }
+        failedBlocks.clear();
         if (budget != null) {
             budget.forget(this);
         }
@@ -351,6 +387,26 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         return total;
     }
 
+    private float[] readSourceRows(final int startY, final int rows) throws IOException {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return source.readRows(startY, rows);
+            } catch (CancellationException | NullPointerException | ClassCastException e) {
+                throw e;
+            } catch (IOException | RuntimeException e) {
+                if (disposed || attempt >= READ_ATTEMPTS) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(READ_RETRY_DELAY_MILLIS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
     private float[] loadRows(final int targetStartY, final int rows) throws Exception {
         ProgressMonitorContext.checkCanceled();
         final int sourceStartY = Math.min(targetStartY, sourceHeight - 1);
@@ -359,7 +415,7 @@ public final class CopernicusDirectElevationTile implements ElevationTile {
         final GeoidModel egm = useDEMGravitationalModel ? CopernicusElevationModel.geoidOf(demModel) : null;
         final float[] sourceRowsData;
         try {
-            sourceRowsData = source.readRows(sourceStartY, sourceRows);
+            sourceRowsData = readSourceRows(sourceStartY, sourceRows);
         } catch (CancellationException e) {
             throw e;
         } catch (IOException | RuntimeException e) {

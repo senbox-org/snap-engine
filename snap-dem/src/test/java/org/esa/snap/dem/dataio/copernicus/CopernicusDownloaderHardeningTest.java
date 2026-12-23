@@ -15,6 +15,7 @@
  */
 package org.esa.snap.dem.dataio.copernicus;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.ProgressMonitor;
 import org.junit.Rule;
 import org.junit.Test;
@@ -40,6 +41,7 @@ public class CopernicusDownloaderHardeningTest {
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Test
+    @STTM("SNAP-4411")
     public void http404ThrowsFileNotFoundAndNegativeCoordsFloor() throws Exception {
         try (MockHttpServer server = new MockHttpServer("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", new byte[0])) {
             final CopernicusDownloader d = new CopernicusDownloader(temporaryFolder.getRoot(), server.baseUrl(), server.baseUrl());
@@ -50,6 +52,20 @@ public class CopernicusDownloaderHardeningTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
+    public void closingEndsTheDownload() throws Exception {
+        final byte[] body = new byte[10];
+        try (MockHttpServer server = new MockHttpServer("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", body)) {
+            final CopernicusDownloader d = new CopernicusDownloader(temporaryFolder.getRoot(), server.baseUrl(), server.baseUrl(),
+                                                                    () -> true);
+            final IOException e = assertThrows(IOException.class, () -> d.downloadTiles(10, 10, 30, ProgressMonitor.NULL));
+            assertTrue(e.getMessage(), e.getMessage().contains("closed"));
+            assertEquals(0, temporaryFolder.getRoot().list().length);
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4411")
     public void http503ThrowsIOExceptionNotFileNotFound() throws Exception {
         try (MockHttpServer server = new MockHttpServer("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n", new byte[0])) {
             final CopernicusDownloader d = new CopernicusDownloader(temporaryFolder.getRoot(), server.baseUrl(), server.baseUrl());
@@ -60,6 +76,7 @@ public class CopernicusDownloaderHardeningTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void truncatedBodyThrowsIOExceptionAndLeavesNoTargetOrPartFile() throws Exception {
         // Advertises Content-Length: 1000, sends only 10 bytes and closes socket
         try (MockHttpServer server = new MockHttpServer("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", new byte[10])) {
@@ -73,6 +90,7 @@ public class CopernicusDownloaderHardeningTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void validDownloadPublishesAtomically() throws Exception {
         final byte[] payload = "TIFF_TEST_PAYLOAD".getBytes(StandardCharsets.US_ASCII);
         try (MockHttpServer server = new MockHttpServer(

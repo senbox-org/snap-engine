@@ -86,6 +86,7 @@ public class AddElevationOp extends Operator {
     private String elevationBandName = "elevation";
 
     private volatile ElevationModel dem = null;
+    private volatile boolean disposed = false;
     private double demNoDataValue = 0; // no data value for DEM
     private Band elevationBand = null;
     private Dimension chunkSize = null;
@@ -119,6 +120,14 @@ public class AddElevationOp extends Operator {
             }
             if (demResamplingMethod == null || demResamplingMethod.isEmpty()) {
                 throw new OperatorException("DEM resampling method is not specified.");
+            }
+            if (!DEMFactory.DELAUNAY_INTERPOLATION.equals(demResamplingMethod)
+                    && ResamplingFactory.createResampling(demResamplingMethod) == null) {
+                throw new OperatorException("Resampling method " + demResamplingMethod + " is invalid");
+            }
+            if (DEMFactory.DELAUNAY_INTERPOLATION.equals(demResamplingMethod) && demName != null
+                    && demName.contains(externalDEMStr)) {
+                throw new OperatorException(demResamplingMethod + " is not supported for an external DEM");
             }
             if (externalDEMApplyEGM == null) {
                 externalDEMApplyEGM = true;
@@ -162,6 +171,7 @@ public class AddElevationOp extends Operator {
 
     @Override
     public synchronized void dispose() {
+        disposed = true;
         if (dem != null) {
             dem.dispose();
             dem = null;
@@ -235,15 +245,13 @@ public class AddElevationOp extends Operator {
         final int tileCount = getChunkCount(targetRectangle, tileChunkSize);
         pm.beginTask("Writing tile", tileCount);
         try (ProgressMonitorContext.Scope ignored = ProgressMonitorContext.use(pm)) {
-            if (dem == null) {
-                initElevationModel();
-            }
+            final ElevationModel model = initElevationModel();
             forEachChunk(targetRectangle, tileChunkSize, computeRectangle -> {
                 try {
                     final TileGeoreferencing chunkGeoRef = new TileGeoreferencing(
                             targetProduct, computeRectangle.x, computeRectangle.y,
                             computeRectangle.width, computeRectangle.height);
-                    DEMFactory.fillElevationTile(dem, demNoDataValue, chunkGeoRef, targetTile,
+                    DEMFactory.fillElevationTile(model, demNoDataValue, chunkGeoRef, targetTile,
                                                  computeRectangle, true, pm);
                     pm.worked(1);
                 } catch (CancellationException e) {
@@ -284,9 +292,18 @@ public class AddElevationOp extends Operator {
         void accept(Rectangle rectangle);
     }
 
-    private synchronized void initElevationModel() throws IOException {
+    private ElevationModel initElevationModel() throws IOException {
+        final ElevationModel current = dem;
+        return current != null ? current : openElevationModel();
+    }
+
+    private synchronized ElevationModel openElevationModel() throws IOException {
+        if (disposed) {
+            // a tile computed late must not open a model that nobody would close
+            throw new OperatorException("The operator has been disposed");
+        }
         if (dem != null) {
-            return;
+            return dem;
         }
         if (demResamplingMethod == null || demResamplingMethod.isEmpty()) {
             throw new OperatorException("DEM resampling method is not specified.");
@@ -305,6 +322,7 @@ public class AddElevationOp extends Operator {
             dem = DEMFactory.createElevationModel(demName, demResamplingMethod);
             demNoDataValue = dem.getDescriptor().getNoDataValue();
         }
+        return dem;
     }
 
     /**

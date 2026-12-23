@@ -463,12 +463,13 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
                 if (result == FtpDownloader.FTPError.FILE_NOT_FOUND) {
                     remoteFileExists = false;
                 } else {
-                    dispose();
+                    resetFtp();
                 }
                 localZipFile.delete();
             }
             return false;
         } catch (SocketException e) {
+            resetFtp();
             unrecoverableError = true;
             throw e;
         } catch (Exception e) {
@@ -478,9 +479,21 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
                 unrecoverableError = false;
                 throw new IOException("Failed to connect to FTP " + remoteURL.getHost() + '\n' + e.getMessage());
             }
-            dispose();
+            resetFtp();
         }
         return false;
+    }
+
+    // Only the connection, for the next attempt: subclasses may take dispose() as their end
+    private void resetFtp() {
+        try {
+            if (ftp != null) {
+                ftp.disconnect();
+            }
+        } catch (Exception e) {
+            SystemUtils.LOG.fine("Error closing the FTP connection: " + e.getMessage());
+        }
+        ftp = null;
     }
 
     /**

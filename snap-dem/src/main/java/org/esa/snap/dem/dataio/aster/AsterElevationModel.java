@@ -25,12 +25,18 @@ import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUnpacker;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.ZipFile;
 
 public final class AsterElevationModel extends BaseElevationModel {
 
     private static final ProductReaderPlugIn productReaderPlugIn = getReaderPlugIn("GeoTIFF");
     private static final Object UNPACK_LOCK = new Object();
+
+    private final Map<File, String> damagedBundles = new ConcurrentHashMap<>();
 
     public AsterElevationModel(final AsterElevationModelDescriptor descriptor, final Resampling resamplingMethod) {
         super(descriptor, resamplingMethod);
@@ -67,6 +73,26 @@ public final class AsterElevationModel extends BaseElevationModel {
         elevationFiles[x][NUM_Y_TILES - 1 - y] = new AsterFile(this, localFile, productReaderPlugIn.createReaderInstance());
     }
 
+    /**
+     * @param tileId e.g. N45E015
+     * @throws IOException if the tile may be in a bundle that could not be unpacked: then it is not known to be missing
+     */
+    void checkNotInDamagedBundle(final String tileId) throws IOException {
+        for (Map.Entry<File, String> bundle : damagedBundles.entrySet()) {
+            if (mayContain(bundle.getKey(), tileId)) {
+                throw new IOException("Unable to unpack the ASTER bundle " + bundle.getKey() + ": " + bundle.getValue());
+            }
+        }
+    }
+
+    private static boolean mayContain(final File bundle, final String tileId) {
+        try (ZipFile zip = new ZipFile(bundle)) {
+            return zip.stream().anyMatch(entry -> entry.getName().contains(tileId));
+        } catch (IOException | RuntimeException e) {
+            return bundle.isFile();   // its contents are not even listed
+        }
+    }
+
     private void unpackTileBundles() {
         synchronized (UNPACK_LOCK) {
             final File parentFolder = descriptor.getDemInstallDir();
@@ -84,6 +110,7 @@ public final class AsterElevationModel extends BaseElevationModel {
                         }
                     } catch (Exception e) {
                         SystemUtils.LOG.warning("Failed to unpack ASTER bundle " + f + ": " + e.getMessage());
+                        damagedBundles.put(f, String.valueOf(e.getMessage()));
                     }
                 }
             }

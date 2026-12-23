@@ -15,6 +15,7 @@
  */
 package org.esa.snap.landcover.dataio;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.dataop.resamp.Resampling;
@@ -52,6 +53,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testNoDataOfTheFileIsUsed() throws Exception {
         final File file = LandCoverTestFiles.writeTiff(tmp.newFile("a.tif"), 4, 50, 10, ProductData.TYPE_UINT8, 255.0, 7, 255);
         final FileLandCoverModelDescriptor descriptor = new FileLandCoverModelDescriptor(file);
@@ -68,6 +70,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testNoDataOfTheFileIsMappedToTheDescriptorValue() throws Exception {
         final File file = LandCoverTestFiles.writeTiff(tmp.newFile("a.tif"), 4, 50, 10, ProductData.TYPE_UINT8, 255.0, 7, 255);
         final FileLandCoverModel model = model(new FileLandCoverModelDescriptor(file), file);
@@ -76,6 +79,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testLongitudeAbove180IsNormalizedAndCallerPositionUnchanged() throws Exception {
         final File file = LandCoverTestFiles.writeTiff(tmp.newFile("a.tif"), 4, 50, -100, ProductData.TYPE_UINT8, null, 7);
         final FileLandCoverModel model = model(new FileLandCoverModelDescriptor(file), file);
@@ -86,6 +90,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testUnreadableFileIsAnErrorNotNoData() throws Exception {
         final File good = LandCoverTestFiles.writeTiff(tmp.newFile("a.tif"), 4, 50, 10, ProductData.TYPE_UINT8, null, 7);
         final File bad = tmp.newFile("bad.tif");
@@ -104,6 +109,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testMissingFileAndFileWithoutExtension() throws Exception {
         for (String name : new String[]{"missing.tif", "noextension"}) {
             final File file = new File(tmp.getRoot(), name);
@@ -119,6 +125,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFileThatFailedIsTriedAgain() throws Exception {
         final File good = LandCoverTestFiles.writeTiff(tmp.newFile("a.tif"), 4, 50, 10, ProductData.TYPE_UINT8, null, 7);
         final File later = tmp.newFile("later.tif");
@@ -140,6 +147,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFileWithoutReaderDoesNotReopenTheOthers() throws Exception {
         final File good = LandCoverTestFiles.writeTiff(tmp.newFile("a.tif"), 4, 50, 10, ProductData.TYPE_UINT8, null, 7);
         final File odd = tmp.newFile("odd.xyz");
@@ -161,6 +169,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testWhereFilesOverlapTheFirstWithDataWins() throws Exception {
         // same area: the first file has no data in its pixel 0, the second has 8 everywhere
         final File first = LandCoverTestFiles.writeTiff(tmp.newFile("first.tif"), 4, 50, 10, ProductData.TYPE_UINT8, 255.0, 255, 5);
@@ -174,6 +183,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testNotOnTheServerIsNoDataAndAServerErrorIsAnError() throws Exception {
         final HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/lc/", exchange -> {
@@ -217,6 +227,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testDisposeBeforeUseAndUseAfterDispose() throws Exception {
         final File file = new File(tmp.getRoot(), "never_read.tif");
         final FileLandCoverModel model = model(new FileLandCoverModelDescriptor(file), file);
@@ -231,6 +242,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testConcurrentReads() throws Exception {
         final File file = LandCoverTestFiles.writeTiff(tmp.newFile("a.tif"), 300, 50, 10, ProductData.TYPE_INT16, null,
                 1, 2, 3, 4, 5, 6, 7);
@@ -259,6 +271,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testUTMZones() {
         assertEquals(1, FileLandCoverUTMModel.getZoneOfFile("LCV_UTM1_AAFC.zip"));
         assertEquals(10, FileLandCoverUTMModel.getZoneOfFile("LCV_UTM10_AAFC.zip"));
@@ -276,6 +289,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testUTMModelOpensOnlyTheFileOfTheZone() throws Exception {
         final File zone32 = LandCoverTestFiles.writeTiff(tmp.newFile("lc_UTM32_x.tif"), 4, 50, 10, ProductData.TYPE_UINT8, null, 7);
         final File zone33 = new File(tmp.getRoot(), "lc_UTM33_x.tif");   // does not exist
@@ -294,6 +308,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFileLoadedBetweenTheTwoPassesIsRead() throws Exception {
         // "first" can't be opened; when the second pass asks for it, "later" becomes readable (as by another thread)
         final File first = new File(tmp.getRoot(), "first.tif");
@@ -344,6 +359,7 @@ public class FileLandCoverModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testReadAfterDisposeOfOpenFiles() throws Exception {
         final File file = LandCoverTestFiles.writeTiff(tmp.newFile("lc_UTM32_x.tif"), 4, 50, 10, ProductData.TYPE_UINT8, null, 7);
         final GeoPos outside = new GeoPos(0, 0);

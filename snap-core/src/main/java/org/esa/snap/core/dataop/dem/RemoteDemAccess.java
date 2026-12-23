@@ -11,6 +11,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,6 +19,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -34,6 +36,8 @@ import java.util.concurrent.TimeUnit;
 public final class RemoteDemAccess {
 
     static final long HOST_UNAVAILABLE_NANOS = TimeUnit.MINUTES.toNanos(1);
+
+    static long hostUnavailableNanos = HOST_UNAVAILABLE_NANOS;   // changed by tests only
 
     private static final Map<String, Long> unavailableUntilNanos = new ConcurrentHashMap<>();
 
@@ -86,6 +90,9 @@ public final class RemoteDemAccess {
             }
             if (t instanceof SocketException) {
                 return true; // connection reset / aborted mid-transfer
+            }
+            if (t instanceof IOException && "Premature EOF".equals(t.getMessage())) {
+                return true; // how HttpURLConnection reports a truncated chunked body
             }
         }
         return false;
@@ -144,7 +151,7 @@ public final class RemoteDemAccess {
     public static void reportFailure(final URL url, final Throwable failure) {
         if (isConnectivityFailure(failure)) {
             final String host = hostKey(url);
-            if (unavailableUntilNanos.put(host, System.nanoTime() + HOST_UNAVAILABLE_NANOS) == null) {
+            if (unavailableUntilNanos.put(host, System.nanoTime() + hostUnavailableNanos) == null) {
                 SystemUtils.LOG.warning("DEM host " + host + " is unreachable (" + failure
                                                 + "); skipping it for one minute");
             }
@@ -153,6 +160,24 @@ public final class RemoteDemAccess {
 
     public static void reportSuccess(final URL url) {
         unavailableUntilNanos.remove(hostKey(url));
+    }
+
+    /**
+     * Creates the file a download is written to before {@link #moveIntoPlace}. Not Files.createTempFile: that makes
+     * the file readable by its owner only, and the move would keep this in an auxdata folder shared by several users.
+     */
+    public static Path createPartFile(final Path target) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            final Path part = target.resolveSibling(target.getFileName() + "."
+                                                            + Long.toHexString(ThreadLocalRandom.current().nextLong()) + ".part");
+            try {
+                return Files.createFile(part);
+            } catch (FileAlreadyExistsException e) {
+                if (attempt >= 10) {
+                    throw e;
+                }
+            }
+        }
     }
 
     /**
@@ -181,6 +206,7 @@ public final class RemoteDemAccess {
 
     static void resetForTests() {
         unavailableUntilNanos.clear();
+        hostUnavailableNanos = HOST_UNAVAILABLE_NANOS;
     }
 
     private static String hostKey(final URL url) {

@@ -15,6 +15,7 @@
  */
 package org.esa.snap.landcover.gpf;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.ProgressMonitor;
 import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.core.datamodel.Band;
@@ -108,6 +109,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testExternalFile() throws Exception {
         final Product target = addLandCover();
         assertEquals("only the external file, not the default model", 2, target.getNumBands());
@@ -119,6 +121,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testDisposeClosesTheLandCoverFile() throws Exception {
         final AddLandCoverOp op = new AddLandCoverOp();
         op.setParameterDefaultValues();
@@ -130,6 +133,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testLandCoverReachesOperatorsThatCopyTheBand() throws Exception {
         final Product withLandCover = addLandCover();
         final Product masked = GPF.createProduct("Land-Cover-Mask", params("landCoverBand", "land_cover_lc.tif",
@@ -145,6 +149,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testMaskWithExpressionWritesTheData() throws Exception {
         final Product masked = GPF.createProduct("Land-Cover-Mask", params("validPixelExpression", "data > 0.25"), source);
         assertArrayEquals(new double[]{-0.1, -0.1, 0.3, 0.4}, read(masked.getBand("data_masked")), 1e-6);
@@ -152,6 +157,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testMaskExpressionMustBeACondition() throws Exception {
         // it used to give the output value: used as a condition, this would be true everywhere and mask nothing
         assertFails("must be a condition", "Land-Cover-Mask", params("validPixelExpression", "data > 0.25 ? data : -9999"), source);
@@ -171,6 +177,75 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
+    public void testPixelsInvalidInTheSourceStayInvalid() throws Exception {
+        final Band band = source.addBand("unscaled", ProductData.TYPE_FLOAT32);
+        band.setData(ProductData.createInstance(new float[]{1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4}));
+        band.setNoDataValue(-5);
+        band.setNoDataValueUsed(true);
+        band.setValidPixelExpression("unscaled != 2");
+        final Product masked = GPF.createProduct("Land-Cover-Mask", params("validPixelExpression", "data < 0.35"), source);
+        assertArrayEquals(new double[]{1, -5, 3, -5}, read(masked.getBand("unscaled_masked")), 0.0);
+        masked.dispose();
+    }
+
+    /** e.g. a band subset that dropped the flag band: such products could be masked before the expression was used */
+    @Test
+    @STTM("SNAP-4411")
+    public void testValidPixelExpressionWithoutItsBandIsIgnored() throws Exception {
+        final Band band = source.addBand("dangling", ProductData.TYPE_FLOAT32);
+        band.setData(ProductData.createInstance(new float[]{1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4}));
+        band.setNoDataValue(-5);
+        band.setNoDataValueUsed(true);
+        band.setValidPixelExpression("!flags.INVALID");
+        final Product masked = GPF.createProduct("Land-Cover-Mask", params("validPixelExpression", "data < 0.35"), source);
+        assertArrayEquals(new double[]{1, 2, 3, -5}, read(masked.getBand("dangling_masked")), 0.0);
+        masked.dispose();
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void testZeroStaysAValueWhenTheSourceHasNoNoData() throws Exception {
+        source.addBand("plain", ProductData.TYPE_FLOAT32)
+                .setData(ProductData.createInstance(new float[]{0, 2, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
+        final Product masked = GPF.createProduct("Land-Cover-Mask", params("validPixelExpression", "data < 0.35"), source);
+        final Band band = masked.getBand("plain_masked");
+        assertArrayEquals(new double[]{0, 2, 0, Double.NaN}, read(band), 0.0);
+        assertTrue(band.isPixelValid(0, 0));
+        assertFalse(band.isPixelValid(3, 0));
+        masked.dispose();
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void testBandsNamedByTheUserAreMasked() throws Exception {
+        final Product withLandCover = addLandCover();
+        final Product masked = GPF.createProduct("Land-Cover-Mask", params("validPixelExpression", "data < 0.25",
+                "sourceBands", new String[]{"land_cover_lc.tif"}), withLandCover);
+        assertArrayEquals(new double[]{10, 20, 255, 255}, read(masked.getBand("land_cover_lc.tif_masked")), 0.0);
+        masked.dispose();
+        assertFails("No band to mask", "Land-Cover-Mask", params("landCoverBand", "land_cover_lc.tif",
+                "validLandCoverClasses", new int[]{10}, "sourceBands", new String[]{"land_cover_lc.tif"}), withLandCover);
+        withLandCover.dispose();
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void testTruncatedExternalFileIsAnErrorNotClassZero() throws Exception {
+        final byte[] bytes = Files.readAllBytes(landCover.toPath());
+        final int end = (int) org.esa.snap.core.util.io.TiffFiles.dataEnd(landCover);
+        Files.write(landCover.toPath(), java.util.Arrays.copyOf(bytes, end - 8));
+        try {
+            final Product target = addLandCover();
+            read(target.getBandAt(target.getNumBands() - 1));
+            fail("an exception is expected");
+        } catch (Exception e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("incomplete"));
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4411")
     public void testMaskParameterErrors() {
         assertFails("Select land cover classes", "Land-Cover-Mask", params(), source);
         assertFails("not found", "Land-Cover-Mask",
@@ -179,6 +254,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testAddLandCoverParameterErrors() throws Exception {
         assertFails("nope", "AddLandCover", params("landCoverNames", new String[]{"nope"}), source);
         assertFails("nonsense", "AddLandCover",
@@ -223,6 +299,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testUnreadableLandCoverIsAnErrorNotNoData() throws Exception {
         final FailingLandCover failing = new FailingLandCover("Failing test land cover");
         LandCoverModelRegistry.getInstance().addDescriptor(failing);
@@ -277,6 +354,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testNamedLandCoverIsKeptWithExternalFiles() throws Exception {
         // a model named with external files is added too, even the operator's default one
         final FailingLandCover named = new FailingLandCover(AddLandCoverOp.DEFAULT_LAND_COVER + " test");
@@ -293,6 +371,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testStaticAddLandCover() throws Exception {
         for (int i = 0; i < 2; i++) {
             AddLandCoverOp.AddLandCover(source, new AddLandCoverOp.LandCoverParameters("lc", landCover, null));
@@ -304,6 +383,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCancelledReadOfAStaticLandCoverIsACancellation() throws Exception {
         for (RuntimeException cancellation : new RuntimeException[]{
                 new java.util.concurrent.CancellationException("stop"), new OperatorCancelException("stop")}) {
@@ -408,6 +488,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testLandCoversAreDownloadedInDoExecuteNotInitialize() throws Exception {
         // only doExecute gets a progress monitor that can be cancelled; Graph Builder calls initialize to validate
         try (TestLandCover landCover = new TestLandCover("Prepared test land cover", null, pos -> 7)) {
@@ -431,11 +512,13 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCancelledDownloadStaysCancelled() throws Exception {
         assertStaysCancelled(true);
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCancelNotNoticedByTheLastDownload() throws Exception {
         assertStaysCancelled(false);
     }
@@ -490,6 +573,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testDamagedExternalFileFailsBeforeTheFirstTile() throws Exception {
         final AddLandCoverOp op = new AddLandCoverOp();
         op.setParameterDefaultValues();
@@ -507,6 +591,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFailedSetupIsNotRepeatedForEveryTile() throws Exception {
         try (TestLandCover landCover = new TestLandCover("Broken test land cover", new IOException("server gone"), pos -> 7);
              SevereLog log = new SevereLog("server gone")) {
@@ -526,6 +611,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testNaNIsNoData() throws Exception {
         try (TestLandCover landCover = new TestLandCover("NaN test land cover", null,
                 pos -> pos.lon < 10.02 ? Double.NaN : 7)) {
@@ -538,6 +624,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCancellationIsNotAFailure() throws Exception {
         final boolean[] cancelled = {true};
         try (TestLandCover landCover = new TestLandCover("Cancelled test land cover", null, pos -> {
@@ -563,6 +650,7 @@ public class LandCoverOpsOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testMaskDoesNotLogTheFailureOfItsSourceForEveryTile() throws Exception {
         try (TestLandCover landCover = new TestLandCover("Unreadable test land cover", null, pos -> {
             throw new IOException("disk gone");

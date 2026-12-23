@@ -25,6 +25,7 @@ import org.esa.snap.core.dataop.dem.ElevationFile;
 import org.esa.snap.core.dataop.resamp.Resampling;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.engine_utilities.download.DownloadableContentImpl;
+import org.jsoup.HttpStatusException;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -40,6 +41,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipFile;
 
 public class CDEMElevationModel extends BaseElevationModel {
 
@@ -48,7 +51,7 @@ public class CDEMElevationModel extends BaseElevationModel {
     private static final String tilePrefix = "cdem_dem_";
     private static final ThreadLocal<PixelPos> THREAD_PIXEL_POS = ThreadLocal.withInitial(PixelPos::new);
 
-    private final ConcurrentHashMap<String, List<CDEMFile>> tileMap = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Folder> tileMap = new ConcurrentHashMap<>();
 
     public CDEMElevationModel(final CDEMElevationModelDescriptor descriptor, final Resampling resamplingMethod) {
         super(descriptor, resamplingMethod);
@@ -80,26 +83,108 @@ public class CDEMElevationModel extends BaseElevationModel {
         final int ix = (int) indexX;
         final int iy = (int) indexY;
         final String folder = ix < 10 ? "0" + ix + iy : "" + ix + iy;
-        List<CDEMFile> cdemFiles = tileMap.get(folder);
-        if (cdemFiles == null) {
-            cdemFiles = tileMap.computeIfAbsent(folder, this::loadTiles);
-        }
-        if (!cdemFiles.isEmpty()) {
-            for (CDEMFile cdemFile : cdemFiles) {
-                final double value = sampleFile(cdemFile, queryPos);
-                if (!Double.isNaN(value)) {
-                    return value;
-                }
+        final Folder cdemFolder = tileMap.computeIfAbsent(folder, Folder::new);
+        boolean covered = false;
+        IOException unreadable = null;
+        for (CDEMFile cdemFile : cdemFolder.getFiles()) {
+            final double value;
+            try {
+                value = sampleFile(cdemFile, queryPos);
+            } catch (IOException e) {
+                unreadable = e;   // matters only if no other sheet has the position
+                continue;
+            }
+            if (value == NO_DATA_IN_SHEET) {
+                covered = true;
+            } else if (!Double.isNaN(value)) {
+                return value;
             }
         }
-
+        if (!covered) {
+            if (unreadable != null) {
+                throw unreadable;
+            }
+            cdemFolder.checkComplete();
+        }
         return descriptor.getNoDataValue();
     }
 
-    private static final int MAX_DISPOSAL_RETRIES = 4;
+    private volatile boolean modelDisposed = false;
+
+    static final int MAX_FOLDER_ATTEMPTS = 3;
+    static final long FOLDER_RETRY_NANOS = TimeUnit.MINUTES.toNanos(1);
 
     /**
-     * Samples one CDEM file, or returns NaN when the position is outside it. CDEM tiles are not in the model's
+     * The sheets of one folder. A folder whose sheets could not all be fetched is tried again after
+     * {@link #FOLDER_RETRY_NANOS}, at most {@link #MAX_FOLDER_ATTEMPTS} times; a position in none of its sheets is an
+     * error then, not no-data.
+     */
+    private final class Folder {
+        private final String name;
+        private volatile List<CDEMFile> files;
+        private volatile IOException failure;
+        private volatile long failedAt;
+        private volatile int attempts;
+
+        Folder(final String name) {
+            this.name = name;
+        }
+
+        List<CDEMFile> getFiles() {
+            final List<CDEMFile> current = files;
+            return current != null && !isRetryDue() ? current : load();
+        }
+
+        private boolean isRetryDue() {
+            return failure != null && attempts < MAX_FOLDER_ATTEMPTS && System.nanoTime() - failedAt >= getFolderRetryNanos();
+        }
+
+        // locks this folder only: other folders are used meanwhile
+        private synchronized List<CDEMFile> load() {
+            if (files != null && !isRetryDue()) {
+                return files;
+            }
+            final List<CDEMFile> loaded = new ArrayList<>(files == null ? Collections.emptyList() : files);
+            IOException problem = null;
+            try {
+                fetch(name, new File(descriptor.getDemInstallDir(), name));
+            } catch (IOException e) {
+                problem = e;
+            }
+            for (CDEMFile file : loadTiles(name)) {
+                if (loaded.stream().noneMatch(f -> f.getFileName().equals(file.getFileName()))) {
+                    loaded.add(file);
+                }
+            }
+            attempts++;
+            failedAt = System.nanoTime();
+            failure = problem;
+            files = Collections.unmodifiableList(loaded);
+            if (modelDisposed) {
+                loaded.forEach(CDEMFile::dispose);   // dispose() did not see them
+            }
+            return files;
+        }
+
+        void checkComplete() throws IOException {
+            final IOException e = failure;
+            if (e != null) {
+                throw new IOException("CDEM folder " + name + " is incomplete: " + e.getMessage(), e);
+            }
+        }
+    }
+
+    /** @return how long a folder that could not be fetched completely is used as it is */
+    long getFolderRetryNanos() {
+        return FOLDER_RETRY_NANOS;
+    }
+
+    private static final int MAX_DISPOSAL_RETRIES = 4;
+    private static final double NO_DATA_IN_SHEET = Double.NEGATIVE_INFINITY;
+
+    /**
+     * Samples one CDEM file, or returns NaN when the position is outside it, {@link #NO_DATA_IN_SHEET} when it is
+     * inside without a height. CDEM tiles are not in the model's
      * LRU cache, but a tile can still be disposed by another thread (model or file disposal) between getTile()
      * and resample(); such a read is retried, a bounded number of times, instead of being taken for "outside".
      */
@@ -125,12 +210,18 @@ public class CDEMElevationModel extends BaseElevationModel {
                         final Resampling.Index resamplingIndex = getThreadIndex();
                         resampling.computeIndex(pix.x, pix.y, tileW, tileH, resamplingIndex);
                         value = resampling.resample(tile, resamplingIndex);
+                        if (Double.isNaN(value)) {
+                            value = NO_DATA_IN_SHEET;
+                        }
                     }
                 }
                 // a tile disposed during the read reports no geocoding / zero size: retry rather than
                 // treating the position as outside the tile
                 if (tile.isDisposed()) {
                     throw new IllegalStateException("Elevation tile has been disposed");
+                }
+                if (gc == null) {
+                    throw new IOException("CDEM sheet " + cdemFile.getFileName() + " has no geocoding");
                 }
                 return value;
             } catch (CancellationException e) {
@@ -145,9 +236,11 @@ public class CDEMElevationModel extends BaseElevationModel {
 
     @Override
     public void dispose() {
-        for (List<CDEMFile> files : tileMap.values()) {
-            for (CDEMFile file : files) {
-                if (file != null) {
+        modelDisposed = true;
+        for (Folder folder : tileMap.values()) {
+            final List<CDEMFile> files = folder.files;
+            if (files != null) {
+                for (CDEMFile file : files) {
                     file.dispose();
                 }
             }
@@ -159,11 +252,6 @@ public class CDEMElevationModel extends BaseElevationModel {
     private List<CDEMFile> loadTiles(final String folder) {
         final File demInstallDir = descriptor.getDemInstallDir();
         final File demFolder = new File(demInstallDir, folder);
-
-        if (!isFolderComplete(demFolder)) {
-            // first use, or an earlier download was cancelled or partly failed: fetch what is missing
-            download(folder, demFolder);
-        }
         final File[] files = demFolder.listFiles((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".zip"));
         if (files != null && files.length > 0) {
             final List<CDEMFile> tileList = new ArrayList<>(files.length);
@@ -181,13 +269,47 @@ public class CDEMElevationModel extends BaseElevationModel {
         return new File(demFolder, COMPLETE_MARKER).isFile();
     }
 
+    /** First use, or an earlier download was cancelled or partly failed: gets what is missing. */
+    private void fetch(final String folder, final File demFolder) throws IOException {
+        if (isFolderComplete(demFolder)) {
+            return;
+        }
+        try {
+            download(folder, demFolder);
+        } catch (ListingException e) {
+            final String[] local = demFolder.list((dir, name) -> name.toLowerCase(Locale.ROOT).endsWith(".zip"));
+            if (local == null || local.length == 0) {
+                throw e;
+            }
+            // a folder filled by an older version, used offline: whether it is complete cannot be told
+            SystemUtils.LOG.warning(e.getMessage() + "; using the " + local.length + " CDEM sheets in " + demFolder);
+        }
+    }
+
+    /** The files of a remote folder could not be listed. */
+    static final class ListingException extends IOException {
+        ListingException(final String message, final Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    private static boolean isReadableZip(final File file) {
+        // the directory of a zip is at its end: a file cut short does not open
+        try (ZipFile ignored = new ZipFile(file)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     /**
-     * Downloads the files of a folder that are not on disk yet. The folder is marked complete only when the
-     * remote listing was read and every listed file is present, so a cancelled or partly failed download is
-     * resumed by a later model instead of leaving sheets missing for good. An unreachable server leaves the
-     * folder unmarked and the local files in use; each model tries at most once per folder.
+     * Downloads the files of a folder that are not on disk yet, or are not complete there. The folder is marked
+     * complete only when the remote listing was read and every listed file is present, so a cancelled or partly
+     * failed download is resumed instead of leaving sheets missing for good.
+     *
+     * @throws IOException if the listing or a file could not be fetched
      */
-    void download(final String folder, final File demFolder) {
+    void download(final String folder, final File demFolder) throws IOException {
         ProgressMonitorContext.checkCanceled();
         final List<String> fileList = listRemoteFiles(folder);
         if (fileList.isEmpty()) {
@@ -197,7 +319,7 @@ public class CDEMElevationModel extends BaseElevationModel {
         for (String fileName : fileList) {
             ProgressMonitorContext.checkCanceled();
             final File localFile = new File(demFolder, fileName);
-            if (localFile.isFile() && localFile.length() > 0) {
+            if (localFile.isFile() && isReadableZip(localFile)) {
                 continue;
             }
             try {
@@ -219,13 +341,12 @@ public class CDEMElevationModel extends BaseElevationModel {
                 SystemUtils.LOG.fine("Unable to mark CDEM folder " + folder + " complete: " + e.getMessage());
             }
         } else {
-            SystemUtils.LOG.warning("CDEM folder " + folder + " is incomplete; missing sheets read as no-data "
-                                            + "and are downloaded again next time");
+            throw new IOException("not all sheets could be downloaded from " + CDEMFile.getRemoteHTTP() + folder);
         }
     }
 
-    /** @return the zip files of a remote folder; empty when the listing cannot be read */
-    List<String> listRemoteFiles(final String folder) {
+    /** @return the zip files of a remote folder; empty when the server has no such folder */
+    List<String> listRemoteFiles(final String folder) throws IOException {
         return getFileURLs(CDEMFile.getRemoteHTTP() + folder, ".zip");
     }
 
@@ -234,7 +355,7 @@ public class CDEMElevationModel extends BaseElevationModel {
         return DownloadableContentImpl.getRemoteHttpFile(new URL(CDEMFile.getRemoteHTTP() + folder + "/"), localFile) != null;
     }
 
-    private List<String> getFileURLs(final String path, final String ext) {
+    private static List<String> getFileURLs(final String path, final String ext) throws IOException {
         final List<String> fileList = new ArrayList<>();
         try {
             final Document doc = Jsoup.connect(path).timeout(10 * 1000).get();
@@ -255,8 +376,12 @@ public class CDEMElevationModel extends BaseElevationModel {
                     fileList.add(href);
                 }
             }
-        } catch (Exception e) {
-            SystemUtils.LOG.warning("Unable to connect to " + path + ": " + e.getMessage());
+        } catch (HttpStatusException e) {
+            if (e.getStatusCode() != 404 && e.getStatusCode() != 410) {
+                throw new ListingException("Unable to list " + path + ": HTTP " + e.getStatusCode(), e);
+            }
+        } catch (IOException e) {
+            throw new ListingException("Unable to list " + path + ": " + e.getMessage(), e);
         }
         return fileList;
     }

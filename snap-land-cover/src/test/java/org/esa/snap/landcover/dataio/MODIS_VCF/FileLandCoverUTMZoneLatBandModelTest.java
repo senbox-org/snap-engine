@@ -15,6 +15,7 @@
  */
 package org.esa.snap.landcover.dataio.MODIS_VCF;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.dataop.resamp.Resampling;
@@ -36,6 +37,7 @@ public class FileLandCoverUTMZoneLatBandModelTest {
     public TemporaryFolder tmp = new TemporaryFolder();
 
     @Test
+    @STTM("SNAP-4411")
     public void testLatBands() {
         final double[] lats = {-80, -72.1, -32.1, -32, 0, 7.9, 8, 71.9, 72, 84, 84.1, -80.1, Double.NaN};
         final String expected = "CCHJNNPWXX   ";
@@ -45,6 +47,7 @@ public class FileLandCoverUTMZoneLatBandModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testWaterIsNoDataAndPolesHaveNoCoverage() throws Exception {
         // (50, 10): band U, zone 32
         final File file = LandCoverTestFiles.writeTiff(tmp.newFile("MOD44B_V5_TRE.2010.VU3132.tif"), 4, 50, 10,
@@ -58,13 +61,42 @@ public class FileLandCoverUTMZoneLatBandModelTest {
         model.dispose();
     }
 
+    @Test
+    @STTM("SNAP-4411")
+    public void testZonesArePlainBoxesOfLongitude() throws Exception {
+        // UTM widens zones around Norway and Svalbard, the files do not
+        assertEquals(32, FileLandCoverUTMZoneLatBandModel.getZone(10));
+        assertEquals(31, FileLandCoverUTMZoneLatBandModel.getZone(4));
+        assertEquals(1, FileLandCoverUTMZoneLatBandModel.getZone(-180));
+        assertEquals(60, FileLandCoverUTMZoneLatBandModel.getZone(179.99));
+        assertEquals(0, FileLandCoverUTMZoneLatBandModel.getZone(Double.NaN));
+
+        // Svalbard: 78 N, 10 E, in UTM zone 33
+        File file = LandCoverTestFiles.writeTiff(tmp.newFile("MOD44B_V5_TRE.2010.XW3132.tif"), 4, 78, 10,
+                ProductData.TYPE_UINT8, null, 40);
+        FileLandCoverUTMZoneLatBandModel model = new FileLandCoverUTMZoneLatBandModel(
+                new MODISVCFV5TRE2010ModelDescriptor(), new File[]{file}, Resampling.NEAREST_NEIGHBOUR);
+        assertEquals(40.0, model.getLandCover(new GeoPos(77.995, 10.005)), 0.0);
+        model.dispose();
+
+        file = LandCoverTestFiles.writeTiff(tmp.newFile("MOD44B_V5_TRE.2010.VU0102.tif"), 4, 50, -180,
+                ProductData.TYPE_UINT8, null, 60);
+        model = new FileLandCoverUTMZoneLatBandModel(
+                new MODISVCFV5TRE2010ModelDescriptor(), new File[]{file}, Resampling.NEAREST_NEIGHBOUR);
+        assertEquals(60.0, model.getLandCover(new GeoPos(49.995, -180)), 0.0);
+        assertEquals("the same meridian", 60.0, model.getLandCover(new GeoPos(49.995, 180)), 0.0);
+        model.dispose();
+    }
+
     @Test(expected = IOException.class)
+    @STTM("SNAP-4411")
     public void testUnexpectedFileName() throws Exception {
         new FileLandCoverUTMZoneLatBandModel(new MODISVCFV5TRE2010ModelDescriptor(),
                 new File[]{new File("tree_cover.tif")}, Resampling.NEAREST_NEIGHBOUR);
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testReadAfterDispose() throws Exception {
         final File file = LandCoverTestFiles.writeTiff(tmp.newFile("MOD44B_V5_TRE.2010.VU3132.tif"), 4, 50, 10,
                 ProductData.TYPE_UINT8, null, 80);

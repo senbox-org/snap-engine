@@ -15,6 +15,7 @@
  */
 package org.esa.snap.core.dataop.dem;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.PixelPos;
 import org.esa.snap.core.dataop.resamp.Resampling;
@@ -38,6 +39,7 @@ public class BaseElevationModelBoundsAndNaNTest {
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Test
+    @STTM("SNAP-4411")
     public void getElevationRejectsOutOfBoundsLatAndNaNWithoutMutatingGeoPos() throws Exception {
         final BoundedModel model = new BoundedModel(Resampling.NEAREST_NEIGHBOUR, 10, 60.0, -60.0);
         try {
@@ -63,6 +65,7 @@ public class BaseElevationModelBoundsAndNaNTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void getSampleDoesNotOverflowAtCopernicus90mUlpBoundaries() throws Exception {
         // 1200 px/tile (same as Copernicus 90m): Math.nextDown(k * 1200.0) * (1.0 / 1200.0) rounds UP to k in IEEE 754
         final BoundedModel model = new BoundedModel(Resampling.NEAREST_NEIGHBOUR, 1200, 90.0, -90.0);
@@ -84,6 +87,7 @@ public class BaseElevationModelBoundsAndNaNTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void getSamplesReturnsFalseWhenTileContainsNaN() throws Exception {
         final BoundedModel model = new BoundedModel(Resampling.BILINEAR_INTERPOLATION, 10, 60.0, -60.0);
         model.nanAtPixel = true;
@@ -98,6 +102,7 @@ public class BaseElevationModelBoundsAndNaNTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void elevationFileDisposeHandlesNullTileAndPreventsReload() throws Exception {
         final File dummy = new File(temporaryFolder.getRoot(), "dummy.tif");
         final ElevationFile file = new ElevationFile(dummy, null) {
@@ -125,6 +130,7 @@ public class BaseElevationModelBoundsAndNaNTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void fileUnpackerRejectsZipSlipAndRethrowsIOException() throws Exception {
         final File targetDir = temporaryFolder.newFolder("unpack-target");
         final File evilZip = temporaryFolder.newFile("evil.zip");

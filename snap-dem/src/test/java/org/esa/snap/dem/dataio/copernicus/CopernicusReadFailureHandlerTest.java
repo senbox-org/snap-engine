@@ -1,5 +1,6 @@
 package org.esa.snap.dem.dataio.copernicus;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.dataio.ProductReader;
 import org.esa.snap.core.dataop.dem.ElevationFile;
 import org.esa.snap.core.dataop.resamp.Resampling;
@@ -26,7 +27,8 @@ public class CopernicusReadFailureHandlerTest {
     private static final int SIZE = 4;
 
     @Test
-    public void unreadableTileDataIsReportedOnlyWhenTheFailureRepeats() {
+    @STTM("SNAP-4411")
+    public void unreadableTileDataIsReportedOnceAndNotReadPerSample() {
         final FailingSource source = new FailingSource();
         final CopernicusDirectElevationTile tile =
                 new CopernicusDirectElevationTile(null, source, SIZE, SIZE, 0, 0, SIZE, false);
@@ -36,16 +38,41 @@ public class CopernicusReadFailureHandlerTest {
             reported.add(e);
         });
 
-        for (int i = 1; i < CopernicusDirectElevationTile.READ_FAILURES_BEFORE_REPORT; i++) {
+        for (int i = 0; i < 100; i++) {
             assertThrows(IOException.class, () -> tile.getSample(0, 0));
         }
-        assertTrue("a single, possibly transient, read error must not discard the file", reported.isEmpty());
-        assertThrows(IOException.class, () -> tile.getSample(0, 0));
-        assertEquals(1, reported.size());
+        assertEquals(CopernicusDirectElevationTile.READ_ATTEMPTS, source.reads);
+        assertEquals("a run may stop at the first error: it must be reported then", 1, reported.size());
         assertTrue(reported.get(0) instanceof CopernicusDirectElevationTile.UnreadableTileDataException);
     }
 
     @Test
+    @STTM("SNAP-4411")
+    public void passingReadErrorIsNeitherReportedNorSeen() throws Exception {
+        final int[] reads = {0};
+        final CopernicusTileSource source = new CopernicusTileSource() {
+            @Override public int getWidth() { return SIZE; }
+            @Override public int getHeight() { return SIZE; }
+            @Override public float[] readRows(int y, int rowCount) throws IOException {
+                if (++reads[0] == 1) {
+                    throw new IOException("network share");
+                }
+                final float[] rows = new float[SIZE * rowCount];
+                java.util.Arrays.fill(rows, 7f);
+                return rows;
+            }
+            @Override public void close() { }
+        };
+        final CopernicusDirectElevationTile tile =
+                new CopernicusDirectElevationTile(null, source, SIZE, SIZE, 0, 0, SIZE, false);
+        final List<Exception> reported = new ArrayList<>();
+        tile.setReadFailureHandler(reported::add);
+        assertEquals(7f, tile.getSample(0, 0), 0f);
+        assertTrue(reported.isEmpty());
+    }
+
+    @Test
+    @STTM("SNAP-4411")
     public void geoidFailureIsNotTakenForAnUnreadableFile() {
         final GeoidFailingModel model = new GeoidFailingModel();
         try {
@@ -54,7 +81,7 @@ public class CopernicusReadFailureHandlerTest {
             final List<Exception> reported = new ArrayList<>();
             tile.setReadFailureHandler(reported::add);
 
-            for (int i = 0; i < 2 * CopernicusDirectElevationTile.READ_FAILURES_BEFORE_REPORT; i++) {
+            for (int i = 0; i < 2 * CopernicusDirectElevationTile.READ_ATTEMPTS; i++) {
                 final Exception e = assertThrows(Exception.class, () -> tile.getSample(0, 0));
                 assertEquals("geoid unavailable", e.getMessage());
             }
@@ -65,6 +92,7 @@ public class CopernicusReadFailureHandlerTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void readFailureCausedByDisposalDuringTheReadIsNotReported() {
         final CopernicusDirectElevationTile[] holder = new CopernicusDirectElevationTile[1];
         final CopernicusTileSource closing = new CopernicusTileSource() {
@@ -82,13 +110,14 @@ public class CopernicusReadFailureHandlerTest {
         final List<Exception> reported = new ArrayList<>();
         tile.setReadFailureHandler(reported::add);
 
-        for (int i = 0; i < 2 * CopernicusDirectElevationTile.READ_FAILURES_BEFORE_REPORT; i++) {
+        for (int i = 0; i < 2 * CopernicusDirectElevationTile.READ_ATTEMPTS; i++) {
             assertThrows(Exception.class, () -> tile.getSample(0, 0));
         }
         assertTrue("a read broken by disposal must not discard the file", reported.isEmpty());
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void programmingErrorInTheReaderIsNotTakenForAnUnreadableFile() {
         final CopernicusTileSource buggy = new CopernicusTileSource() {
             @Override public int getWidth() { return SIZE; }
@@ -102,13 +131,14 @@ public class CopernicusReadFailureHandlerTest {
                 new CopernicusDirectElevationTile(null, buggy, SIZE, SIZE, 0, 0, SIZE, false);
         final List<Exception> reported = new ArrayList<>();
         tile.setReadFailureHandler(reported::add);
-        for (int i = 0; i < 2 * CopernicusDirectElevationTile.READ_FAILURES_BEFORE_REPORT; i++) {
+        for (int i = 0; i < 2 * CopernicusDirectElevationTile.READ_ATTEMPTS; i++) {
             assertThrows(NullPointerException.class, () -> tile.getSample(0, 0));
         }
         assertTrue(reported.isEmpty());
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void failureOfADisposedTileIsNotReported() {
         final FailingSource source = new FailingSource();
         final CopernicusDirectElevationTile tile =
@@ -122,10 +152,12 @@ public class CopernicusReadFailureHandlerTest {
     }
 
     private static final class FailingSource implements CopernicusTileSource {
+        private int reads;
         @Override public int getWidth() { return SIZE; }
         @Override public int getHeight() { return SIZE; }
         @Override public float[] readRows(int y, int rowCount) throws IOException {
-            throw new IOException("truncated block");
+            reads++;
+            throw new IOException("damaged block");
         }
         @Override public void close() { }
     }

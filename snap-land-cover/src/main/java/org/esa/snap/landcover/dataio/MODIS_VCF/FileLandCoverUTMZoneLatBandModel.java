@@ -51,10 +51,13 @@ public class FileLandCoverUTMZoneLatBandModel extends FileLandCoverModel {
 
     @Override
     public double getLandCover(final GeoPos geoPos) throws Exception {
-        final GeoPos pos = normalize(geoPos);
+        GeoPos pos = normalize(geoPos);
+        if (pos.lon == 180) {
+            pos = new GeoPos(pos.lat, -180);   // the files of zone 1 begin at -180
+        }
         final char latBandID = getLatBand(pos.lat);
         if (latBandID != ' ') {
-            final String tileID = getTileID(latBandID, FileLandCoverUTMModel.getUTMZone(pos.lat, pos.lon));
+            final String tileID = getTileID(latBandID, getZone(pos.lon));
             final File file = tileID == null ? null : tileFileMap.get(tileID);
             final FileLandCoverTile tile = file == null ? null : getTile(file);
             if (tile != null && tile.load()) {
@@ -66,6 +69,11 @@ public class FileLandCoverUTMZoneLatBandModel extends FileLandCoverModel {
         }
         checkNotDisposed();
         return descriptor.getNoDataValue();
+    }
+
+    /** The zone by longitude alone: the files are plain boxes of 12 degrees, also where UTM widens zones (Svalbard). */
+    static int getZone(final double lon) {
+        return Double.isNaN(lon) ? 0 : Math.max(1, Math.min(60, (int) Math.floor((lon + 180) / 6) + 1));
     }
 
     String getTileID(final char latBandID, final int lonZoneID) {

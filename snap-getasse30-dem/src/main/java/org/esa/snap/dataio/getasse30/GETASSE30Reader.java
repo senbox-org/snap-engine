@@ -77,6 +77,9 @@ public class GETASSE30Reader extends AbstractProductReader {
                 final String entryName = FileUtils.getFilenameWithoutExtension(dataFile.getName()) + ".GETASSE30";
                 _zipFile = new ZipFile(dataFile);
                 final ZipEntry entry = getZipEntryIgnoreCase(entryName);
+                if (entry == null) {
+                    throw new IOException(dataFile + " has no entry " + entryName);
+                }
                 final InputStream inputStream = _zipFile.getInputStream(entry);
                 _imageInputStream = new FileCacheImageInputStream(inputStream, createCacheDir());
                 fileName = FileUtils.getFilenameWithoutExtension(entryName);

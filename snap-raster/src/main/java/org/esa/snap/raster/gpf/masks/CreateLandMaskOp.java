@@ -78,7 +78,7 @@ public class CreateLandMaskOp extends Operator {
     @Parameter(label = "Extend shoreline by this many pixels", defaultValue = "0")
     private Integer shorelineExtension = 0;
 
-    private ElevationModel dem = null;
+    ElevationModel dem = null;   // not private: set by the test
     private final static int landThreshold = -10;
     private final static int seaThreshold = -10;
 
@@ -188,74 +188,28 @@ public class CreateLandMaskOp extends Operator {
             final int minY = targetRectangle.y;
             final int maxX = targetRectangle.x + targetRectangle.width;
             final int maxY = targetRectangle.y + targetRectangle.height;
-            boolean valid;
 
             final TileIndex srcTileIndex = new TileIndex(srcTile);
             final TileIndex trgTileIndex = new TileIndex(targetTile);
-            final TileGeoreferencing tileGeoRef = new TileGeoreferencing(targetBand.getGeoCoding(),
-                    minX, minY, maxX - minX, maxY - minY);
-
             ProductData tileDataBuffer = targetTile.getDataBuffer();
             ProductData srcDataBuffer = srcTile.getDataBuffer();
             double noDataValue = targetBand.getNoDataValue();
             boolean isInt = tileDataBuffer instanceof ProductData.Int;
-
-            final double demNoDataValue = dem.getDescriptor().getNoDataValue();
-            final double[][] localDEM = new double[maxY - minY + 2][maxX - minX + 2];
-            DEMFactory.getLocalDEM(
-                    dem, demNoDataValue, null, tileGeoRef, minX, minY, maxX - minX,
-                    maxY - minY, null, true, localDEM);
+            final boolean[][] masked = getMaskedPixels(targetBand, targetRectangle);
 
             for (int y = minY; y < maxY; ++y) {
                 srcTileIndex.calculateStride(y);
                 trgTileIndex.calculateStride(y);
-                final int yy = y - minY;
-                final int eMinY = Math.max(minY, y - shorelineExtension);
-                final int eMaxY = Math.min(maxY, y + shorelineExtension);
                 for (int x = minX; x < maxX; ++x) {
                     final int trgIndex = trgTileIndex.getIndex(x);
-                    final Double elev = localDEM[yy][x - minX];
-
-                    if (landMask) {
-                        if (useSRTM) {
-                            valid = elev.equals(demNoDataValue);
-                        } else {
-                            valid = elev < seaThreshold;
-                        }
+                    if (masked[y - minY][x - minX]) {
+                        tileDataBuffer.setElemDoubleAt(trgIndex, noDataValue);
                     } else {
-                        if (useSRTM) {
-                            valid = !elev.equals(demNoDataValue);
-                        } else {
-                            valid = elev > landThreshold;
-                        }
-                    }
-
-                    if (valid) {
                         final int srcIndex = srcTileIndex.getIndex(x);
                         if (isInt) {
                             tileDataBuffer.setElemIntAt(trgIndex, srcDataBuffer.getElemIntAt(srcIndex));
                         } else {
                             tileDataBuffer.setElemDoubleAt(trgIndex, srcDataBuffer.getElemDoubleAt(srcIndex));
-                        }
-                    } else {
-                        if (shorelineExtension > 0) {
-                            final int eMinX = Math.max(minX, x - shorelineExtension);
-                            final int eMaxX = Math.min(maxX, x + shorelineExtension);
-
-                            for (int ey = eMinY; ey < eMaxY; ++ey) {
-                                for (int ex = eMinX; ex < eMaxX; ++ex) {
-                                    int eIndex = targetTile.getDataBufferIndex(ex, ey);
-                                    if (tileDataBuffer.getElemDoubleAt(eIndex) != noDataValue) {
-                                        if (isInt) {
-                                            tileDataBuffer.setElemIntAt(eIndex, (int) noDataValue);
-                                        } else {
-                                            tileDataBuffer.setElemDoubleAt(eIndex, noDataValue);
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            tileDataBuffer.setElemDoubleAt(trgIndex, noDataValue);
                         }
                     }
                 }
@@ -263,6 +217,72 @@ public class CreateLandMaskOp extends Operator {
 
         } catch (Throwable e) {
             OperatorUtils.catchOperatorException(getId(), e);
+        }
+    }
+
+    /**
+     * The pixels [y][x] of the rectangle that lie on the masked side of the shoreline, or at most
+     * {@code shorelineExtension} pixels from it in both directions. Pixels around the rectangle are looked at too, so
+     * the result does not depend on the tiles; those outside the image are not.
+     */
+    private boolean[][] getMaskedPixels(final Band targetBand, final Rectangle rect) throws Exception {
+        final int extension = Math.max(0, shorelineExtension);
+        final Rectangle area = new Rectangle(rect);
+        area.grow(extension, extension);
+        final Rectangle region = area.intersection(
+                new Rectangle(targetBand.getRasterWidth(), targetBand.getRasterHeight()));
+
+        final double demNoDataValue = dem.getDescriptor().getNoDataValue();
+        final double[][] localDEM = new double[region.height + 2][region.width + 2];
+        DEMFactory.getLocalDEM(dem, demNoDataValue, null,
+                new TileGeoreferencing(targetBand.getGeoCoding(), region.x, region.y, region.width, region.height),
+                region.x, region.y, region.width, region.height, null, true, localDEM);
+
+        // along the lines first, then along the columns
+        final boolean[][] extended = new boolean[region.height][rect.width];
+        final boolean[] line = new boolean[region.width];
+        for (int y = 0; y < region.height; y++) {
+            for (int x = 0; x < region.width; x++) {
+                // localDEM has a border of one pixel
+                line[x] = isMasked(localDEM[y + 1][x + 1], demNoDataValue);
+            }
+            extend(line, extension, rect.x - region.x, extended[y]);
+        }
+        final boolean[][] result = new boolean[rect.height][rect.width];
+        final boolean[] column = new boolean[region.height];
+        final boolean[] extendedColumn = new boolean[rect.height];
+        for (int x = 0; x < rect.width; x++) {
+            for (int y = 0; y < region.height; y++) {
+                column[y] = extended[y][x];
+            }
+            extend(column, extension, rect.y - region.y, extendedColumn);
+            for (int y = 0; y < rect.height; y++) {
+                result[y][x] = extendedColumn[y];
+            }
+        }
+        return result;
+    }
+
+    private boolean isMasked(final double elevation, final double demNoDataValue) {
+        if (useSRTM) {
+            final boolean isSea = Double.compare(elevation, demNoDataValue) == 0;
+            return landMask != isSea;
+        }
+        return landMask ? !(elevation < seaThreshold) : !(elevation > landThreshold);
+    }
+
+    /** target[i] tells whether one of the source elements offset + i - extension ... offset + i + extension is true */
+    private static void extend(final boolean[] source, final int extension, final int offset, final boolean[] target) {
+        int last = -1;   // the last true element up to the end of the window
+        int next = 0;
+        for (int i = 0; i < target.length; i++) {
+            final int centre = offset + i;
+            for (; next < source.length && next <= centre + extension; next++) {
+                if (source[next]) {
+                    last = next;
+                }
+            }
+            target[i] = last >= 0 && last >= centre - extension;
         }
     }
 

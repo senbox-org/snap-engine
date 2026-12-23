@@ -17,6 +17,7 @@ package org.esa.snap.landcover.dataio;
 
 import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.ProgressMonitor;
+import org.esa.snap.core.util.io.TiffFiles;
 import org.esa.snap.core.dataio.AbstractProductReader;
 import org.esa.snap.core.dataio.ProductIO;
 import org.esa.snap.core.dataio.ProductReader;
@@ -200,6 +201,7 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void theLeastRecentlyUsedBlockIsEvicted() throws Exception {
         final FileLandCoverTile tile = openTile();
         try {
@@ -221,6 +223,7 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void integerTypesAreReadWithTheirSign() throws Exception {
         final int[] types = {ProductData.TYPE_UINT8, ProductData.TYPE_INT16, ProductData.TYPE_UINT16, ProductData.TYPE_INT32};
         final double[] values = {200, -300, 60000, -70000};
@@ -238,7 +241,8 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
-    public void aFileCutShortIsFoundByCheckReadable() throws Exception {
+    @STTM("SNAP-4411")
+    public void aFileCutShortDoesNotOpen() throws Exception {
         final File file = LandCoverTestFiles.writeTiff(new File(dir, "cut.tif"), 600, 50, 10, ProductData.TYPE_UINT8,
                 null, 1, 2, 3, 4, 5, 6, 7);
         try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "rw")) {
@@ -249,12 +253,12 @@ public class FileLandCoverTileCacheTest {
         final FileLandCoverTile tile = new FileLandCoverTile(model, file, null,
                 new GeoTiffProductReaderPlugIn().createReaderInstance(), ".zip");
         try {
-            assertTrue("the header is at the start: the file opens", tile.isLoaded());
+            assertFalse("the reader would return zeros for the missing data", tile.isLoaded());
             try {
-                tile.checkReadable();
+                tile.load();
                 fail("IOException expected");
-            } catch (java.io.IOException expected) {
-                // the end of the data is missing
+            } catch (java.io.IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("incomplete"));
             }
         } finally {
             tile.dispose();
@@ -280,6 +284,7 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void blocksHitSinceTheLastReadAreOrderedByUse() throws Exception {
         final FileLandCoverTile tile = openTile();
         try {
@@ -297,6 +302,7 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void signedByteAndUnsignedIntAreReadWithTheirSign() throws Exception {
         final int[] types = {ProductData.TYPE_INT8, ProductData.TYPE_UINT32};
         final double[] values = {-100, 3_000_000_000d};
@@ -341,6 +347,7 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void scaledFilesAreReadAsPhysicalValues() throws Exception {
         final Product product = LandCoverTestFiles.createProduct(4, 50, 10);
         final Band band = product.addBand("scaled", ProductData.TYPE_UINT8);
@@ -369,6 +376,29 @@ public class FileLandCoverTileCacheTest {
         }
     }
 
+    @Test
+    @STTM("SNAP-4411")
+    public void scaledSignedBytesKeepTheirSign() throws Exception {
+        final File file = new File(dir, "scaled_int8.tif");
+        final Product product = LandCoverTestFiles.createProduct(4, 50, 10);
+        final Band band = product.addBand("classes", ProductData.TYPE_INT8);
+        band.setData(ProductData.createInstance(new byte[]{-3, 7, -128, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
+        band.setScalingFactor(0.5);
+        ProductIO.writeProduct(product, file, "GeoTIFF", false, ProgressMonitor.NULL);
+        product.dispose();
+        final FileLandCoverModelDescriptor descriptor = new FileLandCoverModelDescriptor(file);
+        descriptor.readFileProperties();
+        final LandCoverModel model = descriptor.createLandCoverModel(Resampling.NEAREST_NEIGHBOUR);
+        try {
+            final double[] expected = {-1.5, 3.5, -64, 63.5};
+            for (int i = 0; i < 4; i++) {
+                assertEquals(expected[i], model.getLandCover(new GeoPos(49.995, 10.005 + 0.01 * i)), 0.0);
+            }
+        } finally {
+            model.dispose();
+        }
+    }
+
     /** a BigTIFF with one strip offset and one byte count */
     private static byte[] bigTiff(final long ifd, final long tags, final long count, final long dataOffset, final long dataLength) {
         final java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(100).order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -380,10 +410,11 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void theDataEndOfABigTiffIsFoundAndDamagedHeadersAreAnIOException() throws Exception {
         final File file = new File(dir, "big.tif");
         Files.write(file.toPath(), bigTiff(16, 2, 1, 70, 30));
-        assertEquals(100, FileLandCoverTile.tiffDataEnd(file));
+        assertEquals(100, TiffFiles.dataEnd(file));
 
         final long big = Long.MAX_VALUE / 2;
         final byte[][] damaged = {
@@ -394,7 +425,7 @@ public class FileLandCoverTileCacheTest {
         for (int i = 0; i < damaged.length; i++) {
             Files.write(file.toPath(), damaged[i]);
             try {
-                FileLandCoverTile.tiffDataEnd(file);
+                TiffFiles.dataEnd(file);
                 fail("IOException expected for case " + i);
             } catch (java.io.IOException expected) {
                 // and no IllegalArgumentException or OutOfMemoryError
@@ -420,6 +451,7 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void boundsOfProjectedRasters() throws Exception {
         final double[] utm = assertBoundsHoldTheRaster(utm(32633, 200_000, 7_800_000));   // 70 N: curved edges
         assertTrue("still a useful filter", utm[1] - utm[0] < 3 && utm[3] - utm[2] < 6);
@@ -436,6 +468,7 @@ public class FileLandCoverTileCacheTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void boundsAreTheWorldIfABorderPointIsInvalid() throws Exception {
         final GeoCoding geoCoding = new CrsGeoCoding(DefaultGeographicCRS.WGS84, 100, 100, 10, 50, 0.01, 0.01) {
             @Override

@@ -15,6 +15,7 @@
  */
 package org.esa.snap.landcover.dataio;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.NullProgressMonitor;
 import com.bc.ceres.core.ProgressMonitor;
 import eu.esa.snap.core.util.ProgressMonitorContext;
@@ -135,6 +136,7 @@ public class StacLandCoverModelOfflineTest {
     private static final GeoPos PIXEL_1 = new GeoPos(49.995, 10.015);
 
     @Test
+    @STTM("SNAP-4411")
     public void testCachedFilesAreUsedAndOverlapsFallThroughInSearchOrder() throws Exception {
         final File install = tmp.newFolder("install");
         // the first tile has no data (0) in pixel 0, the second has 8 everywhere
@@ -151,6 +153,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testMissingOrDamagedFilesAreDownloaded() throws Exception {
         final File install = tmp.newFolder("install");
         final File server = tmp.newFolder("server");
@@ -165,12 +168,57 @@ public class StacLandCoverModelOfflineTest {
         model.dispose();
     }
 
+    @Test
+    @STTM("SNAP-4411")
+    public void testItemsWithoutAKnownFileAreAnError() throws Exception {
+        final StacLandCoverModel model = new LocalFilesModel(tmp.newFolder("install"), tmp.newFolder("server"), "a.tif") {
+            @Override
+            protected String[] filterAssets(final String[] assetsIds) {
+                return new String[0];   // e.g. the catalog renamed its assets
+            }
+        };
+        setAOI(model);
+        try {
+            model.getLandCover(PIXEL_0);
+            fail("IOException expected, not no-data");
+        } catch (IOException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("none of the 1 items"));
+        }
+        model.dispose();
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    @SuppressWarnings("unchecked")
+    public void testRememberedSearchesAreBounded() throws Exception {
+        final File folder = tmp.newFolder("memory");
+        Files.write(new File(folder, "there.tif").toPath(), new byte[]{1});
+        final java.util.Properties many = new java.util.Properties();
+        for (int i = 0; i < StacSearchMemory.MAX_SEARCHES; i++) {
+            many.setProperty("k" + i, i % 2 == 0 ? "there.tif" : "gone.tif");
+        }
+        try (java.io.Writer writer = Files.newBufferedWriter(new File(folder, StacSearchMemory.FILE_NAME).toPath())) {
+            many.store(writer, null);
+        }
+        final JSONObject aoi = new JSONObject();
+        aoi.put("type", "Polygon");
+        aoi.put("coordinates", new JSONArray());
+        StacSearchMemory.save(folder, aoi, java.util.Collections.singletonList("new.tif"));
+        assertEquals(java.util.Collections.singletonList("new.tif"), StacSearchMemory.load(folder, aoi));
+        final java.util.Properties saved = new java.util.Properties();
+        try (java.io.Reader reader = Files.newBufferedReader(new File(folder, StacSearchMemory.FILE_NAME).toPath())) {
+            saved.load(reader);
+        }
+        assertEquals("those with files, and the new one", StacSearchMemory.MAX_SEARCHES / 2 + 1, saved.size());
+    }
+
     private static void setAOI(final StacLandCoverModel model) throws Exception {
         final Product product = LandCoverTestFiles.createProduct(10, 50, 10);
         model.setAOIGeoCoding(product.getSceneGeoCoding(), new Dimension(10, 10));
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFailedSearchIsNotRepeatedPerPixel() throws Exception {
         final FakeModel model = new FakeModel(new IOException("server down"));
         setAOI(model);
@@ -187,6 +235,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testNoTilesIsNoDataAndSearchedOnceByAllThreads() throws Exception {
         final FakeModel model = new FakeModel(null);
         setAOI(model);
@@ -207,6 +256,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testMissingAOIIsReported() throws Exception {
         final FakeModel model = new FakeModel(null);
         try {
@@ -220,6 +270,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testAOI() throws Exception {
         JSONObject aoi = StacLandCoverModel.createAOI(
                 LandCoverTestFiles.createProduct(10, 50, 10).getSceneGeoCoding(), new Dimension(10, 10));
@@ -325,6 +376,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testAOICoversWideAndPolarScenes() {
         assertCovered("wider than 180 degrees", latLonScene(-100, 100, -40, 60));
         assertCovered("wide, not around 0", latLonScene(-170, 30, 10, 60));
@@ -355,6 +407,7 @@ public class StacLandCoverModelOfflineTest {
 
     /** the edge of a scene at the antimeridian may be given as 180 or as -180 */
     @Test
+    @STTM("SNAP-4411")
     public void testAOIOfScenesEndingAtTheAntimeridian() {
         for (double edge : new double[]{180, -180}) {
             final JSONObject west = assertCovered("ends at " + edge, geoCodingAsGiven((x, y) ->
@@ -379,6 +432,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testAOIIsShortAndCoversCurvedScenes() {
         for (double size : new double[]{1e-4, 0.01, 1, 3, 30, 60}) {
             for (double bend : new double[]{0, 0.001, 0.02, 0.2, -0.2}) {
@@ -418,6 +472,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testAOIOfScenesWithoutGeolocationOnTheBorder() {
         assertCovered("full disc", disc(0, 0, 1));
         assertCovered("across the antimeridian", disc(140, 0, 1));
@@ -432,6 +487,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCancelDuringAFailingSearchIsNotAFailure() throws Exception {
         final boolean[] canceled = {true};
         final LocalFilesModel model = new LocalFilesModel(tmp.newFolder("install"), tmp.newFolder("server")) {
@@ -461,6 +517,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testCancelStopsTheDownloadsAndIsNotAFailure() throws Exception {
         final File install = tmp.newFolder("install");
         final File server = tmp.newFolder("server");
@@ -499,6 +556,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test(timeout = 60000)
+    @STTM("SNAP-4411")
     public void testDisposeDoesNotWaitForDownloads() throws Exception {
         final File install = tmp.newFolder("install");
         final File server = tmp.newFolder("server");
@@ -548,6 +606,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testReadAfterDisposeFailsAndFilesAreClosed() throws Exception {
         final File install = tmp.newFolder("install");
         final File file = LandCoverTestFiles.writeTiff(new File(install, "a.tif"), 4, 50, 10, ProductData.TYPE_UINT8, 0.0, 6);
@@ -560,6 +619,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testDamagedFileDownloadedAgainAndStillDamagedIsAnError() throws Exception {
         final File install = tmp.newFolder("install");
         final File server = tmp.newFolder("server");
@@ -582,6 +642,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFileCutShortIsDownloadedAgain() throws Exception {
         final File install = tmp.newFolder("install");
         final File server = tmp.newFolder("server");
@@ -596,6 +657,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testWithoutCatalogTheFilesOfAnEarlierSearchAreUsed() throws Exception {
         final File install = tmp.newFolder("install");
         final File server = tmp.newFolder("server");
@@ -641,6 +703,7 @@ public class StacLandCoverModelOfflineTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     @SuppressWarnings("unchecked")
     public void testItemsWithoutPropertiesAreKept() throws Exception {
         final LocalFilesModel model = new LocalFilesModel(tmp.newFolder("install"), tmp.newFolder("server"), "a.tif", "b.tif");

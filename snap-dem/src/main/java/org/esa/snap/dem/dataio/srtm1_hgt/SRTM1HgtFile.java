@@ -29,6 +29,10 @@ import java.io.IOException;
  */
 public final class SRTM1HgtFile extends ElevationFile {
 
+    // 1 arc-second only: a 3 arc-second file of the same name must not stand in for the tile
+    private static final long FILE_LENGTH = 2L * (SRTM1HgtElevationModelDescriptor.PIXEL_RES + 1)
+            * (SRTM1HgtElevationModelDescriptor.PIXEL_RES + 1);
+
     private final SRTM1HgtElevationModel demModel;
 
     private static final String remoteHTTP = Settings.instance().get("DEM.srtm1HgtDEM_HTTP",
@@ -48,7 +52,7 @@ public final class SRTM1HgtFile extends ElevationFile {
         final int dot = name.indexOf('.');
         if (dot > 0) {
             final File unzipped = new File(localFile.getParentFile(), name.substring(0, dot) + ".hgt");
-            if (unzipped.isFile() && unzipped.length() > 0) {
+            if (unzipped.isFile() && unzipped.length() == FILE_LENGTH) {
                 localFile = unzipped;
                 return true;
             }
@@ -57,6 +61,9 @@ public final class SRTM1HgtFile extends ElevationFile {
     }
 
     protected ElevationTile createTile(final Product product) throws IOException {
+        if (product.getSceneRasterWidth() != SRTM1HgtElevationModelDescriptor.PIXEL_RES) {
+            throw new IOException(localFile.getName() + " is not a 1 arc-second tile");
+        }
         final SRTM1HgtElevationTile tile = new SRTM1HgtElevationTile(demModel, product);
         demModel.updateCache(tile);
         return tile;

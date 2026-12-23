@@ -20,7 +20,6 @@ import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
-import org.esa.snap.core.datamodel.VirtualBand;
 import org.esa.snap.core.gpf.Operator;
 import org.esa.snap.core.gpf.OperatorException;
 import org.esa.snap.core.gpf.OperatorSpi;
@@ -48,7 +47,8 @@ import java.util.concurrent.CancellationException;
         description = "Fill holes in given DEM product file.")
 public final class FillDEMHoleOp extends Operator {
 
-    private static final int MIN_MARGIN_PIXELS = 16;
+    /** How far from a hole its data may be. Fixed, so that the result does not depend on the tile size. */
+    static final int MAX_SEARCH_PIXELS = 128;
 
     @SourceProduct(alias = "source")
     private Product sourceProduct;
@@ -66,6 +66,7 @@ public final class FillDEMHoleOp extends Operator {
     private int sourceImageHeight;
     private double noDataVal;
     private long noDataBits;
+    private double noDataFloat;
 
     /**
      * Initializes this operator and sets the one and only target product.
@@ -86,6 +87,7 @@ public final class FillDEMHoleOp extends Operator {
         try {
             noDataVal = NoDataValue != null ? NoDataValue : 0.0;
             noDataBits = Double.doubleToLongBits(noDataVal);
+            noDataFloat = (float) noDataVal;
 
             getSourceImageDimension();
 
@@ -131,13 +133,8 @@ public final class FillDEMHoleOp extends Operator {
         if (!ProductUtils.areRastersEqualInSize(srcBands)) {
             throw new OperatorException("Source bands must all be the same size");
         }
-        final boolean explicitSelection = sourceBands != null && sourceBands.length > 0;
         for (Band srcBand : srcBands) {
-            if (srcBand instanceof VirtualBand && !explicitSelection) {
-                ProductUtils.copyVirtualBand(targetProduct, (VirtualBand) srcBand, srcBand.getName());
-            } else {
-                ProductUtils.copyBand(srcBand.getName(), sourceProduct, targetProduct, false);
-            }
+            ProductUtils.copyBand(srcBand.getName(), sourceProduct, targetProduct, false);
         }
     }
 
@@ -165,7 +162,6 @@ public final class FillDEMHoleOp extends Operator {
             final Tile sourceTile = getSourceTile(sourceBand, sourceTileRectangle);
             final ProductData srcData = sourceTile.getDataBuffer();
             final ProductData trgData = targetTile.getDataBuffer();
-            final boolean isInteger = !ProductData.isFloatingPointType(targetBand.getDataType());
 
             final int sx0 = sourceTileRectangle.x;
             final int sy0 = sourceTileRectangle.y;
@@ -221,7 +217,8 @@ public final class FillDEMHoleOp extends Operator {
                         nextValidV = v;
                     } else if (x < maxX) {
                         final int rx = x - x0;
-                        if (leftX[rx] >= 0 && nextValidX >= 0) {
+                        if (leftX[rx] >= 0 && nextValidX >= 0
+                                && x - leftX[rx] <= MAX_SEARCH_PIXELS && nextValidX - x <= MAX_SEARCH_PIXELS) {
                             final double mu = (double) (x - leftX[rx]) / (double) (nextValidX - leftX[rx]);
                             horizInterp[rowOff + rx] = Maths.interpolationLinear(leftVal[rx], nextValidV, mu);
                             hasHoriz[rowOff + rx] = true;
@@ -278,7 +275,8 @@ public final class FillDEMHoleOp extends Operator {
                     } else if (y < maxY) {
                         final int ry = y - y0;
                         final int idx = ry * w + rx;
-                        final boolean hasVert = upY[ry] >= 0 && nextValidY >= 0;
+                        final boolean hasVert = upY[ry] >= 0 && nextValidY >= 0
+                                && y - upY[ry] <= MAX_SEARCH_PIXELS && nextValidY - y <= MAX_SEARCH_PIXELS;
                         double filled;
                         if (hasVert) {
                             final double mu = (double) (y - upY[ry]) / (double) (nextValidY - upY[ry]);
@@ -287,10 +285,9 @@ public final class FillDEMHoleOp extends Operator {
                         } else if (hasHoriz[idx]) {
                             filled = horizInterp[idx];
                         } else {
-                            filled = noDataVal;
-                        }
-                        if (isInteger && Double.isFinite(filled)) {
-                            filled = Math.rint(filled);
+                            // too far from any data: unchanged. The no-data value of the band may be another one than
+                            // the parameter (e.g. NaN), so writing that could turn a void into a valid height
+                            filled = v;
                         }
                         trgData.setElemDoubleAt(targetTile.getDataBufferIndex(x, y), filled);
                     }
@@ -306,7 +303,9 @@ public final class FillDEMHoleOp extends Operator {
     }
 
     private boolean isHole(final double v) {
-        return Double.isNaN(v) || Double.doubleToLongBits(v) == noDataBits;
+        return Double.isNaN(v) || Double.doubleToLongBits(v) == noDataBits
+                // a float band can only hold the nearest float of e.g. -9999.9
+                || v == noDataFloat;
     }
 
     /**
@@ -319,9 +318,8 @@ public final class FillDEMHoleOp extends Operator {
      * @return The source tile rectangle.
      */
     private Rectangle getSourceRectangle(final int tx0, final int ty0, final int tw, final int th) {
-        // extend target rectangle by at least 20% (or MIN_MARGIN_PIXELS on narrow edge tiles)
-        final int marginX = Math.max(MIN_MARGIN_PIXELS, tw / 5);
-        final int marginY = Math.max(MIN_MARGIN_PIXELS, th / 5);
+        final int marginX = MAX_SEARCH_PIXELS;
+        final int marginY = MAX_SEARCH_PIXELS;
         final int x0 = Math.max(0, tx0 - marginX);
         final int y0 = Math.max(0, ty0 - marginY);
         final int xMax = Math.min(tx0 + tw - 1 + marginX, sourceImageWidth - 1);

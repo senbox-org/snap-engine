@@ -41,7 +41,8 @@ public final class AsterFile extends ElevationFile {
         this.baseName = FileUtils.getFilenameWithoutExtension(localFile.getName());
     }
 
-    protected Boolean getRemoteFile() {
+    protected Boolean getRemoteFile() throws IOException {
+        demModel.checkNotInDamagedBundle(baseName.substring(baseName.indexOf('_') + 1));
         remoteFileExists = false;
         return false;
     }

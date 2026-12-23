@@ -31,17 +31,23 @@ public final class SRTM3GeoTiffFile extends ElevationFile {
 
     private final SRTM3GeoTiffElevationModel demModel;
 
-    private static final String remoteHTTP1 = "https://download.esa.int/step/auxdata/dem/SRTM90/tiff/";
+    private static final String remoteHTTP1 = "https://step.esa.int/auxdata/dem/SRTM90/tiff/";
     // This S3 mirror answers 403 for every existing tile, so it can never deliver one.
     private static final String UNUSABLE_MIRROR = "skywatch-auxdata.s3-us-west-2.amazonaws.com/dem/SRTM90/tiff";
 
-    private static String remoteHTTP = Settings.instance().get("DEM.srtm3GeoTiffDEM_HTTP", remoteHTTP1);
-    static {
-        // if old property files still contain old bucket
-        if (remoteHTTP.startsWith("http://srtm.csi.cgiar.org") || remoteHTTP.startsWith("http://cgiar-csi-srtm")
-                || remoteHTTP.contains(UNUSABLE_MIRROR)) {
-            remoteHTTP = remoteHTTP1;
+    // The former default. Its certificate comes from an authority that the Java versions of many installations do not
+    // know, so every download fails there; step.esa.int has the same files.
+    private static final String FORMER_DEFAULT = "download.esa.int/step/auxdata/dem/SRTM90/tiff";
+
+    private static final String remoteHTTP = usableUrl(Settings.instance().get("DEM.srtm3GeoTiffDEM_HTTP", remoteHTTP1));
+
+    /** Property files of older versions still have servers that no longer work. */
+    static String usableUrl(final String configured) {
+        if (configured.startsWith("http://droppr.org/srtm") || configured.startsWith("http://srtm.csi.cgiar.org") || configured.startsWith("http://cgiar-csi-srtm")
+                || configured.contains(UNUSABLE_MIRROR) || configured.contains(FORMER_DEFAULT)) {
+            return remoteHTTP1;
         }
+        return configured;
     }
 
     public SRTM3GeoTiffFile(final SRTM3GeoTiffElevationModel model, final File localFile, final ProductReader reader) {

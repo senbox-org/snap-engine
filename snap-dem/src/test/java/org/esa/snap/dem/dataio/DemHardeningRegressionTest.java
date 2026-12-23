@@ -15,6 +15,7 @@
  */
 package org.esa.snap.dem.dataio;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.ProgressMonitor;
 import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.core.dataio.DecodeQualification;
@@ -63,6 +64,7 @@ public class DemHardeningRegressionTest {
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Test
+    @STTM("SNAP-4411")
     public void egm96WrapsCleanlyAcrossPrimeMeridianAndNorthPole() throws Exception {
         // Build a synthetic 721 x 1441 EGM96 zip with a smooth non-linear periodic function:
         // f(lat, lon) = 20 * cos(lon) + 10 * sin(2 * lon) + 5 * cos(lat)
@@ -120,6 +122,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void copernicusDirectTileDoesNotBleedNaNAtOneToOneOrSmearSeaAtHighLat() throws Exception {
         final SyntheticCopernicusModel model = new SyntheticCopernicusModel(Resampling.NEAREST_NEIGHBOUR);
         try {
@@ -161,6 +164,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void copernicusDirectTileRespectsCancellationInLoadRows() {
         final SyntheticCopernicusModel model = new SyntheticCopernicusModel(Resampling.NEAREST_NEIGHBOUR);
         final CopernicusTileSource source = new InMemorySource(16, 16, (x, y) -> 100f);
@@ -185,6 +189,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void copernicusModelRejectsNaNLonNearResolutionStepAndFloorsNegativeFilenames() throws Exception {
         final SyntheticCopernicusModel model = new SyntheticCopernicusModel(Resampling.BILINEAR_INTERPOLATION);
         try {
@@ -206,6 +211,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void copernicusDownloaderFormatsNegativeTileNamesAndRejectsInvalidResolution() throws Exception {
         // HTTP 404/503/truncation handling is covered by CopernicusDownloaderHardeningTest.
         final CopernicusDownloader d = new CopernicusDownloader(temporaryFolder.getRoot());
@@ -214,6 +220,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void srtmHgtReaderClosesZipFileHandlesSubsetsAndSetsNoData() throws Exception {
         // S1TBX-925: the DEM model keeps 0 (sea in void-filled SRTMGL1) as its no-data value;
         // the standalone reader still flags HGT voids (-32768) on the band.
@@ -271,6 +278,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void asterFileFindLocalFileIsIdempotentAcrossVersions() throws Exception {
         final File dir = temporaryFolder.newFolder("aster");
         final File v3 = new File(dir, "ASTGTMV003_N45E015_dem.tif");
@@ -284,6 +292,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void cdemCoordinatesRejectOutOfBoundsAndNaNAndDisposeCleanly() {
         final CDEMElevationModelDescriptor desc = new CDEMElevationModelDescriptor();
         final CDEMElevationModel model = new CDEMElevationModel(desc, Resampling.NEAREST_NEIGHBOUR);
@@ -298,6 +307,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void fileElevationModelRejectsInvalidResamplingWithoutLeaking() {
         assertThrows(IOException.class, () ->
                 new FileElevationModel(new File("nonexistent.tif"), "INVALID_RESAMPLING", 0.0));
@@ -306,6 +316,7 @@ public class DemHardeningRegressionTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void demFactoryReturnsDefensiveCopiesOfStaticLists() {
         final String[] list1 = DEMFactory.getDEMNameList();
         final String original0 = list1[0];

@@ -42,7 +42,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 
 /**
@@ -154,7 +156,7 @@ public class StacClient {
             queryParams += entry.getKey()+"="+entry.getValue()+"&";
         }
         if (pageNumber > 0 & pageSize > 0) {
-            queryParams +="page="+pageSize+"&limit="+pageSize;
+            queryParams += "page=" + pageNumber + "&limit=" + pageSize;
         }
         if (queryParams.charAt(queryParams.length() - 1) == '&') {
             queryParams = queryParams.substring(0, queryParams.length() - 1);
@@ -198,8 +200,18 @@ public class StacClient {
 
     public InputStream streamAsset(Assets.Asset asset) throws IOException {
         String downloadURL = signURL(asset);
-        InputStream inputStream = new URL(downloadURL).openStream();
-        return inputStream;
+        final URLConnection connection = new URL(downloadURL).openConnection();
+        connection.setConnectTimeout(DOWNLOAD_CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(DOWNLOAD_READ_TIMEOUT_MS);
+        if (connection instanceof HttpURLConnection) {
+            final int code = ((HttpURLConnection) connection).getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) {
+                ((HttpURLConnection) connection).disconnect();
+                // without the URL: a signed one gives access to the data
+                throw new IOException("HTTP " + code + " reading asset " + asset.getId());
+            }
+        }
+        return connection.getInputStream();
     }
 
     /**
@@ -344,22 +356,38 @@ public class StacClient {
         return outputFolder;
     }
 
-    private JSONArray getAllFeaturesRecursive(JSONObject rootObject, JSONArray returnArray) {
-        JSONArray features = (JSONArray) rootObject.get("features");
-        JSONArray links = (JSONArray) rootObject.get(StacComponent.LINKS);
-        returnArray.addAll(features);
-        for (Object o : links) {
-            if (Objects.equals("next", ((JSONObject) o).get(StacComponent.REL))) {
-                Cancellation.check("Search");
-                getAllFeaturesRecursive(
-                        StacComponent.getJSONFromURLStatic((String) ((JSONObject) o).get(StacComponent.HREF)),
-                        returnArray);
+    private JSONArray getAllFeatures(final JSONObject firstPage) throws IOException {
+        final JSONArray allFeatures = new JSONArray();
+        final Set<String> visited = new HashSet<>();
+        JSONObject page = firstPage;
+        while (page != null) {
+            final Object features = page.get("features");
+            if (!(features instanceof JSONArray)) {
+                throw new IOException("The STAC server sent an answer without features");
             }
+            allFeatures.addAll((JSONArray) features);
+            final String next = getNextPage(page);
+            if (next == null) {
+                break;
+            }
+            if (!visited.add(next)) {
+                throw new IOException("The STAC server repeats the pages of its answer");
+            }
+            Cancellation.check("Search");
+            page = StacComponent.getJSONFromURLStatic(next);
         }
-        return returnArray;
+        return allFeatures;
     }
 
-    private JSONArray getAllFeatures(JSONObject rootObject) {
-        return getAllFeaturesRecursive(rootObject, new JSONArray());
+    private static String getNextPage(final JSONObject page) {
+        final Object links = page.get(StacComponent.LINKS);
+        if (links instanceof JSONArray) {
+            for (Object link : (JSONArray) links) {
+                if (Objects.equals("next", ((JSONObject) link).get(StacComponent.REL))) {
+                    return (String) ((JSONObject) link).get(StacComponent.HREF);
+                }
+            }
+        }
+        return null;
     }
 }

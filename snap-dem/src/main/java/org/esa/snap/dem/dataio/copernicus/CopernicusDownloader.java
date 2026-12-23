@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 
 public class CopernicusDownloader {
 
@@ -23,13 +24,23 @@ public class CopernicusDownloader {
     private final File installDir;
     private final String s3Prefix30m;
     private final String s3Prefix90m;
-
+    private final BooleanSupplier closing;
 
     public CopernicusDownloader(File installDir) {
-        this(installDir, DEFAULT_S3_PREFIX_30M, DEFAULT_S3_PREFIX_90M);
+        this(installDir, () -> false);
+    }
+
+    /** @param closing true once a running download shall end */
+    public CopernicusDownloader(File installDir, BooleanSupplier closing) {
+        this(installDir, DEFAULT_S3_PREFIX_30M, DEFAULT_S3_PREFIX_90M, closing);
     }
 
     CopernicusDownloader(File installDir, String s3Prefix30m, String s3Prefix90m) {
+        this(installDir, s3Prefix30m, s3Prefix90m, () -> false);
+    }
+
+    CopernicusDownloader(File installDir, String s3Prefix30m, String s3Prefix90m, BooleanSupplier closing) {
+        this.closing = closing;
         this.installDir = installDir;
         this.s3Prefix30m = s3Prefix30m;
         this.s3Prefix90m = s3Prefix90m;
@@ -119,7 +130,7 @@ public class CopernicusDownloader {
             }
 
             final long expectedLength = urlConnection.getContentLengthLong();
-            tempPath = Files.createTempFile(installDirPath, target_filename + ".", ".part");
+            tempPath = RemoteDemAccess.createPartFile(targetPath);
             long totalRead = 0;
             try (BufferedInputStream is = new BufferedInputStream(urlConnection.getInputStream(), BUFFER_SIZE);
                  OutputStream os = new BufferedOutputStream(Files.newOutputStream(tempPath), BUFFER_SIZE)) {
@@ -128,6 +139,9 @@ public class CopernicusDownloader {
                 ProgressMonitorContext.checkCanceled(progressMonitor);
                 while ((bytesRead = is.read(dataBuffer, 0, dataBuffer.length)) != -1) {
                     ProgressMonitorContext.checkCanceled(progressMonitor);
+                    if (closing.getAsBoolean()) {
+                        throw new IOException("the DEM was closed during the download of " + download_path);
+                    }
                     os.write(dataBuffer, 0, bytesRead);
                     totalRead += bytesRead;
                 }

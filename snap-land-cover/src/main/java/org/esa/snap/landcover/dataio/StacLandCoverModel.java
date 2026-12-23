@@ -471,6 +471,11 @@ public class StacLandCoverModel implements LandCoverModel {
         }
         final List<String> fileNames = new ArrayList<>();
         final List<FileLandCoverTile> tiles = downloadAssets(results, fileNames);
+        if (tiles.isEmpty() && results.length > 0) {
+            // no "nothing here": the catalog has files, but under names not known here
+            throw new IOException("Land cover " + descriptor.getName() + ": none of the " + results.length +
+                    " items found has a data file");
+        }
         if (tiles.isEmpty()) {
             SystemUtils.LOG.warning("Land cover " + descriptor.getName() + " has no files in the area of the product: " +
                     "it is returned as no-data");
@@ -497,6 +502,7 @@ public class StacLandCoverModel implements LandCoverModel {
             }
             tiles.add(tile);
         }
+        limitCaches(tiles);
         return tiles.isEmpty() ? null : tiles;
     }
 
@@ -550,9 +556,15 @@ public class StacLandCoverModel implements LandCoverModel {
      */
     private List<FileLandCoverTile> downloadAssets(final StacItem[] results, final List<String> fileNames) throws Exception {
         final List<FileLandCoverTile> tiles = new ArrayList<>();
+        SystemUtils.LOG.info("Land cover " + descriptor.getName() + ": " + results.length + " files cover the area");
         try {
             for (StacItem item : results) {
-                for (String assetID : filterAssets(item.listAssetIds())) {
+                final String[] assetIds = filterAssets(item.listAssetIds());
+                if (assetIds.length == 0) {
+                    SystemUtils.LOG.warning("Land cover " + descriptor.getName() + ": item " + item.getId() +
+                            " has no data file; its area is returned as no-data unless another file covers it");
+                }
+                for (String assetID : assetIds) {
                     checkNotDisposed();
                     ProgressMonitorContext.checkCanceled();
                     final Assets.Asset asset = item.getAsset(assetID);
@@ -582,8 +594,18 @@ public class StacLandCoverModel implements LandCoverModel {
             disposeAll(tiles);
             throw e;
         }
+        limitCaches(tiles);
         return tiles;
     }
+
+    private static void limitCaches(final List<FileLandCoverTile> tiles) {
+        for (FileLandCoverTile tile : tiles) {
+            tile.limitCache(CACHE_BYTES / tiles.size());
+        }
+    }
+
+    /** cache budget of all files together */
+    private static final long CACHE_BYTES = 512L * 1024 * 1024;
 
     /** @return the opened tile, or null if the file cannot be read to its end */
     private FileLandCoverTile openTile(final File localFile) throws IOException {
@@ -591,7 +613,6 @@ public class StacLandCoverModel implements LandCoverModel {
                 productReaderPlugIn.createReaderInstance(), ".tif");
         try {
             if (tile.load()) {
-                // a file cut short by an older version opens, but can't be read to its end
                 tile.checkReadable();
                 return tile;
             }

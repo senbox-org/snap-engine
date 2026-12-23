@@ -86,7 +86,7 @@ public class FileElevationModel implements ElevationModel, Resampling.Raster {
             RASTER_WIDTH = product.getBandAt(0).getRasterWidth();
             RASTER_HEIGHT = product.getBandAt(0).getRasterHeight();
             if (demNoDataValue == null) {
-                noDataValue = product.getBandAt(0).getNoDataValue();
+                noDataValue = product.getBandAt(0).getGeophysicalNoDataValue();   // the samples are scaled too
             } else {
                 noDataValue = demNoDataValue;
             }
@@ -133,9 +133,14 @@ public class FileElevationModel implements ElevationModel, Resampling.Raster {
             // the reused PixelPos must not carry the previous position into a geocoding that leaves it unwritten
             final PixelPos pixelPos = THREAD_PIXEL_POS.get();
             pixelPos.setInvalid();
-            final PixelPos pix = tileGeocoding.getPixelPos(geoPos, pixelPos);
-            if (pix == null || !pix.isValid() || pix.x < 0 || pix.y < 0 || pix.x >= RASTER_WIDTH || pix.y >= RASTER_HEIGHT) {
-                return noDataValue;
+            PixelPos pix = tileGeocoding.getPixelPos(geoPos, pixelPos);
+            if (!isInside(pix)) {
+                // the raster may cross the antimeridian or run from 0 to 360: the geocoding does not wrap longitudes
+                pixelPos.setInvalid();
+                pix = tileGeocoding.getPixelPos(new GeoPos(geoPos.lat, geoPos.lon + (geoPos.lon < 0 ? 360 : -360)), pixelPos);
+                if (!isInside(pix)) {
+                    return noDataValue;
+                }
             }
 
             final Resampling.Index resamplingIndex = threadIndex.get();
@@ -151,6 +156,10 @@ public class FileElevationModel implements ElevationModel, Resampling.Raster {
         } catch (Exception e) {
             throw new IOException("Problem reading DEM: " + e.getMessage(), e);
         }
+    }
+
+    private boolean isInside(final PixelPos pix) {
+        return pix != null && pix.isValid() && pix.x >= 0 && pix.y >= 0 && pix.x < RASTER_WIDTH && pix.y < RASTER_HEIGHT;
     }
 
     public PixelPos getIndex(final GeoPos geoPos) {
@@ -218,6 +227,7 @@ public class FileElevationModel implements ElevationModel, Resampling.Raster {
 
     private boolean isNoData(final float sample) {
         return Float.isNaN(sample)
+                || sample == noDataValue   // also -0.0 for 0.0
                 || Double.doubleToLongBits(sample) == noDataBits
                 || Float.floatToIntBits(sample) == noDataFloatBits;
     }

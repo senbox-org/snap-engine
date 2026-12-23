@@ -88,7 +88,18 @@ public interface StacComponent {
     int HTTP_CONNECT_TIMEOUT_MS = 15_000;
     int HTTP_READ_TIMEOUT_MS = 90_000;
 
+    /** An answer of the server that another attempt would not change (HTTP 4xx, but not 408 and 429). */
+    final class PermanentHttpException extends IOException {
+        PermanentHttpException(final String message) {
+            super(message);
+        }
+    }
+
     static JSONObject getJSONFromURLStatic(final String jsonURL) {
+        return getJSONFromURLStatic(jsonURL, HTTP_MAX_ATTEMPTS);
+    }
+
+    static JSONObject getJSONFromURLStatic(final String jsonURL, final int maxAttempts) {
         final URL url;
         try {
             url = new URL(jsonURL);
@@ -97,7 +108,7 @@ public interface StacComponent {
         }
 
         IOException lastError = null;
-        for (int attempt = 1; attempt <= HTTP_MAX_ATTEMPTS; attempt++) {
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             Cancellation.check("Request");
             HttpURLConnection conn = null;
             try {
@@ -110,8 +121,11 @@ public interface StacComponent {
                     int code = conn.getResponseCode();
                     if (code == 408 || code == 429 || code >= 500) {
                         lastError = new IOException("HTTP " + code + " for URL: " + jsonURL);
-                        sleepBeforeRetry(attempt);
+                        sleepBeforeRetry(attempt, maxAttempts);
                         continue;
+                    }
+                    if (code >= 400) {
+                        throw new PermanentHttpException("HTTP " + code + " for URL: " + jsonURL);
                     }
                 }
                 try (InputStream in = (InputStream) raw.getContent()) {
@@ -121,9 +135,11 @@ public interface StacComponent {
             } catch (SocketTimeoutException e) {
                 // Server is genuinely slow, not flaky - retrying just multiplies the wait.
                 throw new RuntimeException(e);
+            } catch (PermanentHttpException e) {
+                throw new RuntimeException(e);
             } catch (IOException e) {
                 lastError = e;
-                sleepBeforeRetry(attempt);
+                sleepBeforeRetry(attempt, maxAttempts);
             } catch (ParseException e) {
                 throw new RuntimeException(e);
             } finally {
@@ -137,8 +153,8 @@ public interface StacComponent {
                 : new IOException("Failed to fetch " + jsonURL));
     }
 
-    static void sleepBeforeRetry(final int attempt) {
-        if (attempt >= HTTP_MAX_ATTEMPTS) {
+    static void sleepBeforeRetry(final int attempt, final int maxAttempts) {
+        if (attempt >= maxAttempts) {
             return;
         }
         try {

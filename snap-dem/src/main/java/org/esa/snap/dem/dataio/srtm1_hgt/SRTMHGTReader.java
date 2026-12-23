@@ -135,11 +135,15 @@ public class SRTMHGTReader extends AbstractProductReader {
         }
     }
 
-    private static int inferSamplesPerSide(final long byteLength) {
+    private static int inferSamplesPerSide(final long byteLength) throws IOException {
         if (byteLength == 1201L * 1201L * 2L) {
             return 1201;
         }
-        return SRTM1HgtElevationModelDescriptor.PIXEL_RES + 1; // 3601 for 1-arcsec SRTM
+        final int samples = SRTM1HgtElevationModelDescriptor.PIXEL_RES + 1; // 3601 for 1-arcsec SRTM
+        if (byteLength >= 0 && byteLength != 2L * samples * samples) {   // -1: not given by the zip entry
+            throw new IOException("Not a complete 1 or 3 arc-second HGT file: " + byteLength + " bytes");
+        }
+        return samples;
     }
 
     private static void addGeoCoding(final Product product, final File inputFile) throws IOException {

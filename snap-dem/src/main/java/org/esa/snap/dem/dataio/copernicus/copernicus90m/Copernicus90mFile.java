@@ -29,6 +29,7 @@ import org.esa.snap.dem.dataio.copernicus.CopernicusNoDataElevationTile;
 import org.esa.snap.runtime.Config;
 
 import java.util.concurrent.CancellationException;
+import java.util.logging.Level;
 
 public class Copernicus90mFile extends ElevationFile {
 
@@ -42,6 +43,10 @@ public class Copernicus90mFile extends ElevationFile {
 
     @Override
     protected void getLocalFile() throws IOException {
+        if (localFile.exists()) {
+            // a tile cut short (by an older, non-atomic downloader) opens, and both readers give zeros for the rest
+            checkComplete(localFile);
+        }
         if (Config.instance().preferences().getBoolean("snap.dem.copernicus.directReader", true) && localFile.exists()) {
             try {
                 tile = createDirectTile(localFile);
@@ -50,7 +55,9 @@ public class Copernicus90mFile extends ElevationFile {
             } catch (CancellationException e) {
                 throw e;
             } catch (IOException | RuntimeException e) {
-                SystemUtils.LOG.fine("Falling back to ProductReader for " + localFile.getName() + ": " + e.getMessage());
+                final boolean bug = e instanceof NullPointerException || e instanceof ClassCastException;
+                SystemUtils.LOG.log(bug ? Level.WARNING : Level.FINE,
+                                    "Falling back to ProductReader for " + localFile.getName() + ": " + e.getMessage(), bug ? e : null);
             }
         }
         if (productReader != null) {
@@ -76,9 +83,9 @@ public class Copernicus90mFile extends ElevationFile {
             } catch (CancellationException e) {
                 product.dispose();
                 throw e;
-            } catch (IOException e) {
+            } catch (IOException | NullPointerException | ClassCastException e) {
                 product.dispose();
-                throw e;
+                throw e;   // the last two are bugs, not bad files: ElevationFile reports them without a new download
             } catch (RuntimeException e) {
                 product.dispose();
                 throw new IOException("Unable to read Copernicus tile " + localFile.getName() + ": " + e.getMessage(), e);
@@ -92,7 +99,7 @@ public class Copernicus90mFile extends ElevationFile {
         try {
             final CopernicusDirectElevationTile directTile = new CopernicusDirectElevationTile(
                     demModel, source, TARGET_SIZE, TARGET_SIZE, tileIndices[0], tileIndices[1]);
-            // a COG truncated after its header opens fine and fails only when a block is read
+            // damaged data shows only when a block is read
             directTile.setReadFailureHandler(e -> discardUnreadableLocalFile(directTile, e));
             return directTile;
         } catch (RuntimeException e) {
@@ -247,7 +254,7 @@ public class Copernicus90mFile extends ElevationFile {
     }
 
     protected boolean downloadTiles(int lat, int lon, int resolution, ProgressMonitor progressMonitor) throws Exception {
-        CopernicusDownloader downloader = new CopernicusDownloader(localFile.getParentFile());
+        CopernicusDownloader downloader = new CopernicusDownloader(localFile.getParentFile(), this::isClosing);
         return downloader.downloadTiles(lat, lon, resolution, progressMonitor);
     }
 
@@ -256,7 +263,6 @@ public class Copernicus90mFile extends ElevationFile {
     }
 
     private void cacheNoDataTile() {
-        remoteFileExists = false;
-        tile = createNoDataTile();
+        setMissingOnServer(createNoDataTile());
     }
 }

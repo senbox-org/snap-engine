@@ -24,6 +24,7 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.dataop.resamp.Resampling;
 import org.esa.snap.core.util.SystemUtils;
+import org.esa.snap.core.util.io.TiffFiles;
 import org.esa.snap.engine_utilities.download.DownloadableContentImpl;
 import org.esa.snap.engine_utilities.download.DownloadableFile;
 
@@ -231,6 +232,9 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
     protected DownloadableFile createContentFile(final File file) {
         Product product = null;
         try {
+            if (TiffFiles.isTiffName(file)) {
+                TiffFiles.checkComplete(file);   // the reader returns zeros, a class of many legends, for missing data
+            }
             product = reader.readProductNodes(file, null);
             if (product == null || product.getNumBands() == 0) {
                 throw new IOException("no band found in " + file);
@@ -399,116 +403,17 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
     }
 
     /**
-     * Checks that the file holds all of its data: a file cut short (e.g. by an interrupted download of an older
-     * version) opens, as its header comes first, and the GeoTIFF reader returns zeros for the missing part. For a TIFF
-     * the end of its last strip or tile must lie within the file; the last block of the raster must be readable.
+     * Checks that the last block of the raster can be read. (That a TIFF holds all of its data is checked when it is
+     * opened.)
      *
-     * @throws IOException if the file is not open or its data is incomplete or unreadable
+     * @throws IOException if the file is not open or the block is unreadable
      */
     public void checkReadable() throws IOException {
         final Loaded l = loaded;
         if (l == null) {
             throw new IOException("Land cover file " + localFile + " is not open");
         }
-        final String name = localFile.getName().toLowerCase(java.util.Locale.ROOT);
-        if (name.endsWith(".tif") || name.endsWith(".tiff")) {
-            final long end = tiffDataEnd(localFile);
-            if (end > localFile.length()) {
-                throw new IOException("Land cover file " + localFile + " is incomplete: its data ends at byte " + end +
-                        ", the file has " + localFile.length());
-            }
-        }
         sample(l, l.width - 1, l.height - 1);
-    }
-
-    /**
-     * @return where the data of the first image of a TIFF or BigTIFF ends (offset + byte count of its last strip or
-     * tile), or 0 if the file has no strip or tile offsets
-     */
-    static long tiffDataEnd(final File file) throws IOException {
-        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r");
-             java.nio.channels.FileChannel channel = raf.getChannel()) {
-            final java.nio.ByteBuffer header = read(channel, 0, 16);
-            final short order = header.getShort(0);
-            if (order == 0x4949) {
-                header.order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            } else if (order != 0x4D4D) {
-                throw new IOException(file + " is not a TIFF file");
-            }
-            final boolean big = header.getShort(2) == 43;
-            long ifd = big ? header.getLong(8) : header.getInt(4) & 0xFFFFFFFFL;
-            final int countSize = big ? 8 : 2;
-            final int entrySize = big ? 20 : 12;
-            final java.nio.ByteBuffer countBuf = read(channel, ifd, countSize).order(header.order());
-            final long n = big ? countBuf.getLong(0) : countBuf.getShort(0) & 0xFFFF;
-            if (n < 0 || n > file.length() / entrySize) {
-                throw new IOException(file + " has a damaged TIFF header: " + n + " tags");
-            }
-            final java.nio.ByteBuffer entries = read(channel, ifd + countSize, n * entrySize).order(header.order());
-            long[] offsets = null;
-            long[] counts = null;
-            for (int i = 0; i < n; i++) {
-                final int tag = entries.getShort(i * entrySize) & 0xFFFF;
-                if (tag == 273 || tag == 324) {
-                    offsets = values(channel, entries, i * entrySize, big);
-                } else if (tag == 279 || tag == 325) {
-                    counts = values(channel, entries, i * entrySize, big);
-                }
-            }
-            long end = 0;
-            if (offsets != null && counts != null) {
-                for (int i = 0; i < Math.min(offsets.length, counts.length); i++) {
-                    if (offsets[i] < 0 || counts[i] < 0 || offsets[i] + counts[i] < 0) {
-                        throw new IOException(file + " has a damaged TIFF header: wrong data offset");
-                    }
-                    end = Math.max(end, offsets[i] + counts[i]);
-                }
-            }
-            return end;
-        } catch (java.nio.BufferUnderflowException | IndexOutOfBoundsException e) {
-            throw new IOException(file + " has a damaged TIFF header", e);
-        }
-    }
-
-    private static long[] values(final java.nio.channels.FileChannel channel, final java.nio.ByteBuffer entries,
-                                 final int pos, final boolean big) throws IOException {
-        final int type = entries.getShort(pos + 2) & 0xFFFF;
-        final long count = big ? entries.getLong(pos + 4) : entries.getInt(pos + 4) & 0xFFFFFFFFL;
-        final int size = type == 3 ? 2 : type == 16 ? 8 : 4;   // SHORT, LONG8, else LONG
-        final int inline = big ? 8 : 4;
-        final int valuePos = pos + (big ? 12 : 8);
-        if (count < 0 || count > Integer.MAX_VALUE / size) {
-            throw new IOException("TIFF tag with " + count + " values");
-        }
-        final java.nio.ByteBuffer buf;
-        if (count * size <= inline) {
-            buf = entries.duplicate().order(entries.order());
-            buf.position(valuePos);
-        } else {
-            final long offset = big ? entries.getLong(valuePos) : entries.getInt(valuePos) & 0xFFFFFFFFL;
-            buf = read(channel, offset, count * size).order(entries.order());
-        }
-        final long[] values = new long[(int) count];
-        for (int i = 0; i < count; i++) {
-            values[i] = size == 2 ? buf.getShort() & 0xFFFF : size == 8 ? buf.getLong() : buf.getInt() & 0xFFFFFFFFL;
-        }
-        return values;
-    }
-
-    private static java.nio.ByteBuffer read(final java.nio.channels.FileChannel channel, final long position,
-                                            final long length) throws IOException {
-        // checked before anything is allocated: a damaged header may give any position and length
-        if (position < 0 || length > Integer.MAX_VALUE || length > channel.size() - position) {
-            throw new IOException("TIFF header cut short or damaged");
-        }
-        final java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate((int) length);
-        while (buf.hasRemaining()) {
-            if (channel.read(buf, position + buf.position()) < 0) {
-                throw new IOException("TIFF header cut short");
-            }
-        }
-        buf.flip();
-        return buf;
     }
 
     public synchronized void dispose() {
@@ -524,6 +429,14 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
 
     public void clearCache() {
         blocks.clear();
+    }
+
+    /** Limits the cache of this tile, for models that keep many tiles open. */
+    void limitCache(final long maxBytes) {
+        final Loaded l = loaded;
+        if (l != null) {
+            maxBlocksOverride = (int) Math.max(1, Math.min(l.maxBlocks, maxBytes / ((long) BLOCK_SIZE * BLOCK_SIZE * bytesPerSample(l.storage))));
+        }
     }
 
     /** for tests */
@@ -639,6 +552,13 @@ public class FileLandCoverTile extends DownloadableContentImpl implements Resamp
             final int n = w * h;
             if (l.storage == Storage.FLOAT) {
                 final float[] data = raster.getSamples(x0, y0, w, h, 0, new float[n]);
+                // the raster of a scaled integer band holds these two types without their sign
+                final int type = l.band.getDataType();
+                if (type == ProductData.TYPE_INT8) {
+                    for (int i = 0; i < n; i++) data[i] = (byte) (int) data[i];
+                } else if (type == ProductData.TYPE_UINT32) {
+                    for (int i = 0; i < n; i++) if (data[i] < 0) data[i] += 4294967296f;
+                }
                 if (l.band.isScalingApplied()) {
                     for (int i = 0; i < n; i++) {
                         data[i] = (float) l.band.scale(data[i]);

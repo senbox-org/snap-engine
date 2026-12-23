@@ -119,6 +119,32 @@ public class DEMFactoryNoDataTest {
         }
     }
 
+    @Test
+    @STTM("SNAP-4411")
+    public void unreadableDemIsAnErrorNotNoData() {
+        final ElevationModel dem = new FunctionDem(g -> {
+            throw new java.io.UncheckedIOException(new java.io.IOException("disk gone"));
+        });
+        for (org.junit.function.ThrowingRunnable read : new org.junit.function.ThrowingRunnable[]{
+                () -> fill(dem, 0.0, true, new float[W * H]),
+                () -> localDEM(dem, 0.0, true, new double[H + 2][W + 2])}) {
+            final Exception e = org.junit.Assert.assertThrows(java.io.IOException.class, read);
+            assertTrue(e.getMessage(), e.getMessage().contains("disk gone"));
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void cancellationIsPassedOn() {
+        final ElevationModel dem = new FunctionDem(g -> {
+            throw new java.util.concurrent.CancellationException("stop");
+        });
+        org.junit.Assert.assertThrows(java.util.concurrent.CancellationException.class,
+                                      () -> fill(dem, 0.0, true, new float[W * H]));
+        org.junit.Assert.assertThrows(java.util.concurrent.CancellationException.class,
+                                      () -> localDEM(dem, 0.0, true, new double[H + 2][W + 2]));
+    }
+
     private static Product product() {
         final Product product = new Product("p", "t", W + 4, H + 4);
         try {

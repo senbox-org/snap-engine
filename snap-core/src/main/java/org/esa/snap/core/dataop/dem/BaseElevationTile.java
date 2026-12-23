@@ -22,12 +22,14 @@ import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.runtime.Config;
 
-import java.util.Arrays;
+import java.io.File;
+import java.io.IOException;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.logging.Level;
 
 public class BaseElevationTile implements ElevationTile {
 
@@ -40,11 +42,11 @@ public class BaseElevationTile implements ElevationTile {
     private volatile AtomicReferenceArray<float[]> lines;
     private final boolean useDEMGravitationalModel;
     private volatile boolean disposed;
-    // Failed reads of one line's data. After MAX_READ_FAILURES that line (only) is served as no-data instead of
-    // being read, and failing, again for every sample; the tile's other lines are unaffected.
+    // A line that cannot be read is tried this often at once; then it keeps failing with the same error, without
+    // being read again for every sample. The tile's other lines are unaffected.
     static final int MAX_READ_FAILURES = 3;
-    private volatile AtomicIntegerArray lineReadFailures;
-    private final AtomicBoolean unreadableLineLogged = new AtomicBoolean();
+    private static final long READ_RETRY_DELAY_MILLIS = 100;
+    private final Map<Integer, Exception> unreadableLines = new ConcurrentHashMap<>();
     // A geoid that failed to load says nothing about this tile's data, so it never marks lines unreadable. Its
     // failure is rethrown without reading the line again until GEOID_RETRY_NANOS have passed; the geoid models
     // bound their own load attempts.
@@ -60,7 +62,6 @@ public class BaseElevationTile implements ElevationTile {
         this.bandHeight = band.getRasterHeight();
         noDataValue = demModel.getDescriptor().getNoDataValue();
         lines = new AtomicReferenceArray<>(bandHeight + 1);
-        lineReadFailures = new AtomicIntegerArray(bandHeight + 1);
         useDEMGravitationalModel = Config.instance().preferences().getBoolean("snap.useDEMGravitationalModel", true);
         //System.out.println("Dem Tile "+product.getName());
     }
@@ -73,9 +74,6 @@ public class BaseElevationTile implements ElevationTile {
         this.bandHeight = newHeight;
         if (newHeight + 1 > lines.length()) {
             lines = new AtomicReferenceArray<>(newHeight + 1);
-        }
-        if (newHeight + 1 > lineReadFailures.length()) {
-            lineReadFailures = new AtomicIntegerArray(newHeight + 1);
         }
     }
 
@@ -119,41 +117,24 @@ public class BaseElevationTile implements ElevationTile {
                 && System.nanoTime() - geoidFailureNanos < getGeoidRetryNanos()) {
             throw geoidFailed;
         }
-        final AtomicIntegerArray failures = lineReadFailures;
-        final boolean lineUnreadable = pixelY < failures.length() && failures.get(pixelY) >= MAX_READ_FAILURES;
-        if (lineUnreadable) {
-            line = new float[bandWidth];
-            Arrays.fill(line, noDataValue);
-        } else {
+        final Exception unreadable = unreadableLines.get(pixelY);
+        if (unreadable != null) {
+            throw new IOException(unreadable.getMessage(), unreadable);
+        }
+        line = readLine(pixelY);
+        prepareLine(line);
+        if (useDEMGravitationalModel) {
             try {
-                line = band.readPixels(0, pixelY, bandWidth, 1, new float[bandWidth],
-                                       ProgressMonitorContext.getCurrentProgressMonitorOrDefault(ProgressMonitor.NULL));
+                addGravitationalModel(pixelY, line);
+                geoidFailure = null;
             } catch (CancellationException e) {
                 throw e;
             } catch (Exception e) {
-                if (!disposed && pixelY < failures.length()
-                        && failures.incrementAndGet(pixelY) >= MAX_READ_FAILURES
-                        && unreadableLineLogged.compareAndSet(false, true)) {
-                    SystemUtils.LOG.warning("Elevation tile " + (product != null ? product.getName() : "")
-                                                    + ": line " + pixelY + " failed to read " + MAX_READ_FAILURES
-                                                    + " times and reads as no-data from now on (further lines are"
-                                                    + " not reported): " + e);
+                if (!disposed) {
+                    geoidFailureNanos = System.nanoTime();
+                    geoidFailure = e;
                 }
                 throw e;
-            }
-            if (useDEMGravitationalModel) {
-                try {
-                    addGravitationalModel(pixelY, line);
-                    geoidFailure = null;
-                } catch (CancellationException e) {
-                    throw e;
-                } catch (Exception e) {
-                    if (!disposed) {
-                        geoidFailureNanos = System.nanoTime();
-                        geoidFailure = e;
-                    }
-                    throw e;
-                }
             }
         }
         if (disposed) {
@@ -161,6 +142,44 @@ public class BaseElevationTile implements ElevationTile {
         }
         arr.set(pixelY, line);
         return line;
+    }
+
+    private float[] readLine(final int pixelY) throws Exception {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return band.readPixels(0, pixelY, bandWidth, 1, new float[bandWidth],
+                                       ProgressMonitorContext.getCurrentProgressMonitorOrDefault(ProgressMonitor.NULL));
+            } catch (CancellationException e) {
+                throw e;
+            } catch (Exception e) {
+                if (disposed) {
+                    throw e;
+                }
+                final boolean bug = e instanceof NullPointerException || e instanceof ClassCastException;
+                if (bug || attempt >= MAX_READ_FAILURES) {
+                    final Exception failure = new IOException("Unable to read line " + pixelY + " of the elevation tile "
+                                                                      + describe(product) + ": " + e, e);
+                    unreadableLines.put(pixelY, failure);
+                    SystemUtils.LOG.log(Level.WARNING, failure.getMessage(), bug ? e : null);
+                    throw failure;
+                }
+                try {
+                    Thread.sleep(READ_RETRY_DELAY_MILLIS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private static String describe(final Product product) {
+        if (product == null) {
+            return "";
+        }
+        final File file = product.getFileLocation();
+        return file == null ? product.getName()
+                : file + " (if the file is damaged, delete it: DEMs with a download server fetch it again)";
     }
 
     public void dispose() {
@@ -185,6 +204,13 @@ public class BaseElevationTile implements ElevationTile {
      */
     protected long getGeoidRetryNanos() {
         return GEOID_RETRY_NANOS;
+    }
+
+    /**
+     * Called for every line read, before the geoid is added and also when it is not: e.g. to replace a void value
+     * of the file format by the no-data value of the DEM.
+     */
+    protected void prepareLine(final float[] line) {
     }
 
     protected void addGravitationalModel(final int index, final float[] line) throws Exception {

@@ -27,8 +27,13 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.nio.file.FileSystemException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.zip.CRC32;
+import java.util.zip.CheckedInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -138,20 +143,30 @@ public class FileUnpacker {
                                         final File outputFile,
                                         final List createdFileList) throws IOException {
         final boolean outputFileExists = outputFile.exists();
-        final InputStream is = new BufferedInputStream(zipFile.getInputStream(zipEntry));
-        final OutputStream os;
+        // to a file of its own first: a failure must not damage an existing output file
+        final File partFile = File.createTempFile("unzip_", ".part", outputFile.getAbsoluteFile().getParentFile());
         try {
-            os = new BufferedOutputStream(new FileOutputStream(outputFile));
-        } catch (IOException e) {
-            is.close();
-            throw e;
-        }
-        try {
-            IOUtils.copyBytesAndClose(is, os);
-        } finally {
+            final CheckedInputStream is = new CheckedInputStream(zipFile.getInputStream(zipEntry), new CRC32());
+            IOUtils.copyBytesAndClose(new BufferedInputStream(is),
+                                      new BufferedOutputStream(new FileOutputStream(partFile)));
+            // ZipFile, unlike ZipInputStream, does not check these itself
+            if (zipEntry.getSize() >= 0 && zipEntry.getSize() != partFile.length()
+                    || zipEntry.getCrc() >= 0 && zipEntry.getCrc() != is.getChecksum().getValue()) {
+                throw new IOException("Damaged zip entry " + zipEntry.getName() + " in " + zipFile.getName());
+            }
+            try {
+                Files.move(partFile.toPath(), outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } catch (FileSystemException e) {
+                // on Windows a file in use cannot be replaced, and need not be if it is the same
+                if (!outputFile.isFile() || Files.mismatch(partFile.toPath(), outputFile.toPath()) != -1) {
+                    throw e;
+                }
+            }
             if (!outputFileExists) {
                 createdFileList.add(outputFile);
             }
+        } finally {
+            partFile.delete();
         }
     }
 

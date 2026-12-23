@@ -30,6 +30,16 @@ public final class SRTM1HgtElevationTile extends BaseElevationTile {
         super(dem, product);
     }
 
+    /** Voids become the DEM's no-data value, or they would get the geoid added and be blended into their neighbours. */
+    @Override
+    protected void prepareLine(final float[] line) {
+        for (int i = 0; i < line.length; i++) {
+            if (line[i] == SRTMHGTReader.HGT_VOID_VALUE) {
+                line[i] = noDataValue;
+            }
+        }
+    }
+
     protected void addGravitationalModel(final int index, final float[] line) throws Exception {
         final Product p = product;
         if (p == null) {

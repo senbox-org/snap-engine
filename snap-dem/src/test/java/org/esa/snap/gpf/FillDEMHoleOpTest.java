@@ -15,6 +15,7 @@
  */
 package org.esa.snap.gpf;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.ProgressMonitor;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.Product;
@@ -30,6 +31,7 @@ import static org.junit.Assert.assertFalse;
 public class FillDEMHoleOpTest {
 
     @Test
+    @STTM("SNAP-4411")
     public void fillsInteriorAndRightBottomEdgeHoles() throws Exception {
         final int w = 20, h = 16;
         final Product src = createProduct(w, h, ProductData.TYPE_FLOAT32, (x, y) -> 10.0f * x + 20.0f * y + 5.0f);
@@ -59,6 +61,7 @@ public class FillDEMHoleOpTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void fillsNaNNoDataHoles() throws Exception {
         final int w = 9, h = 9;
         final Product src = createProduct(w, h, ProductData.TYPE_FLOAT32, (x, y) -> 100.0f + 2.0f * x);
@@ -81,6 +84,7 @@ public class FillDEMHoleOpTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void preservesValidZeroInterpolatedValueWhenNoDataIsZero() throws Exception {
         final int w = 7, h = 7;
         // Horizontal values go from -30 to +30 with 0 at x=3; vertical is constant +50
@@ -110,6 +114,7 @@ public class FillDEMHoleOpTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void roundsIntegerBandsInsteadOfTruncating() throws Exception {
         final int w = 5, h = 5;
         final Product src = new Product("intDem", "test", w, h);
@@ -140,6 +145,65 @@ public class FillDEMHoleOpTest {
             op.dispose();
             src.dispose();
         }
+    }
+
+    private static float[] run(final Product src, final Double noData) throws Exception {
+        final FillDEMHoleOp op = new FillDEMHoleOp();
+        op.setSourceProduct(src);
+        if (noData != null) {
+            op.setParameter("NoDataValue", noData);
+        }
+        final int w = src.getSceneRasterWidth(), h = src.getSceneRasterHeight();
+        try {
+            return op.getTargetProduct().getBandAt(0).readPixels(0, 0, w, h, new float[w * h], ProgressMonitor.NULL);
+        } finally {
+            op.dispose();
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void holeTooLargeToFillKeepsItsValue() throws Exception {
+        final int w = 400, h = 400;
+        for (Double noData : new Double[]{null, -9999.0}) {   // null: the default, 0
+            final Product src = createProduct(w, h, ProductData.TYPE_FLOAT32,
+                    (x, y) -> x >= 20 && x < 380 && y >= 20 && y < 380 ? Float.NaN : 100f);
+            final float[] out = run(src, noData);
+            assertEquals("a void must not become a height", Float.NaN, out[200 * w + 200], 0f);
+            assertEquals(100f, out[0], 0f);
+            src.dispose();
+        }
+        final Product all = createProduct(30, 30, ProductData.TYPE_FLOAT32, (x, y) -> Float.NaN);
+        for (float v : run(all, null)) {
+            assertEquals(Float.NaN, v, 0f);
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void resultDoesNotDependOnTheTileSize() throws Exception {
+        final int w = 330, h = 330;
+        float[] expected = null;
+        for (int tileSize : new int[]{330, 100, 32}) {
+            final Product src = createProduct(w, h, ProductData.TYPE_FLOAT32,
+                    (x, y) -> Math.hypot(x - 160, y - 170) < 100 ? -9999f : 100f + (x * 7 + y * 13) % 50);
+            src.setPreferredTileSize(new Dimension(tileSize, tileSize));
+            final float[] out = run(src, -9999.0);
+            if (expected == null) {
+                expected = out;
+            } else {
+                org.junit.Assert.assertArrayEquals("tiles of " + tileSize, expected, out, 0f);
+            }
+            src.dispose();
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void noDataValueWithoutAnExactFloatIsRecognized() throws Exception {
+        final Product src = createProduct(9, 9, ProductData.TYPE_FLOAT32, (x, y) -> x == 4 && y == 4 ? -9999.9f : 100f);
+        assertEquals(100f, run(src, -9999.9)[4 * 9 + 4], 0f);
+        src.dispose();
     }
 
     private interface PixelFn {

@@ -374,9 +374,8 @@ public class DEMFactory {
         } catch (CancellationException e) {
             throw e;
         } catch (Exception e) {
-            SystemUtils.LOG.warning("Failed to fill elevation tile " + targetRectangle + ": " + e);
-            fillElevationNoData(targetRectangle, writer, demNoDataValue, progressMonitor);
-            return false;
+            // never no-data: a product with gaps would look like a complete one
+            throw new IOException("Unable to read the DEM for " + targetRectangle + ": " + e.getMessage(), e);
         }
     }
 
@@ -384,19 +383,6 @@ public class DEMFactory {
     // NaN elevations and 0.0 does not match -0.0. Primitive, so the per-pixel loops do not box.
     private static boolean isNoData(final double alt, final long noDataBits) {
         return Double.doubleToLongBits(alt) == noDataBits;
-    }
-
-    private static void fillElevationNoData(final Rectangle targetRectangle, final ElevationWriter writer,
-                                            final double noDataValue, final ProgressMonitor progressMonitor) {
-        final int maxY = targetRectangle.y + targetRectangle.height;
-        final int maxX = targetRectangle.x + targetRectangle.width;
-        for (int y = targetRectangle.y; y < maxY; y++) {
-            ProgressMonitorContext.checkCanceled(progressMonitor);
-            writer.beginRow(y);
-            for (int x = targetRectangle.x; x < maxX; x++) {
-                writer.write(x, y, noDataValue);
-            }
-        }
     }
 
     private static void setElemDouble(final ProductData targetData, final int index, final double value) {
@@ -503,9 +489,9 @@ public class DEMFactory {
         } catch (CancellationException e) {
             throw e;
         } catch (Exception e) {
-            SystemUtils.LOG.warning("Failed to get local DEM at (" + x0 + "," + y0 + "," + tileWidth + "," + tileHeight + "): " + e);
-            fillDEM(localDEM, demNoDataValue);
-            return false;
+            // never no-data: a product with gaps would look like a complete one
+            throw new IOException("Unable to read the DEM at (" + x0 + "," + y0 + "," + tileWidth + "," + tileHeight
+                                          + "): " + e.getMessage(), e);
         }
     }
 

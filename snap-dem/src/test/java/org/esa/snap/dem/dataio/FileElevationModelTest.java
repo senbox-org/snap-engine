@@ -102,6 +102,7 @@ public class FileElevationModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void pixelWidthOfGlobalDemIsNotFoldedToOnePixel() throws Exception {
         // 360 x 4 one-degree pixels covering -180..180: a single UL-UR difference (359 deg) folded by
         // "360 - d" would report 1 deg for the whole raster.
@@ -109,12 +110,14 @@ public class FileElevationModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void pixelWidthOfAntimeridianCrossingDemIsItsRealSpan() throws Exception {
         // 20 one-degree pixels from 170E to 170W
         assertPixelWidth(20, 170.5, 19.0);
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void lonSpanHandlesGeoCodingsThatWrapLongitudes() {
         // tie-point / pixel geocodings report longitudes in [-180, 180]: an antimeridian-crossing
         // raster from 170E to 171W has UL 170, mid -180 (= 180), UR -171. |UL - UR| would give 341.
@@ -126,6 +129,7 @@ public class FileElevationModelTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void pixelWidthInMetersIsTheMeridionalDistance() throws Exception {
         // Terrain Flattening sizes its (degree-spaced, both axes) grid oversampling on this value,
         // so it must not shrink with cos(lat)
@@ -169,6 +173,66 @@ public class FileElevationModelTest {
             } finally {
                 dem.dispose();
             }
+        } finally {
+            demFile.delete();
+        }
+    }
+
+    private static FileElevationModel model(final File file, final int width, final double easting, final double noData,
+                                            final java.util.function.IntToDoubleFunction columnValue) throws Exception {
+        final int height = 4;
+        final Product product = new Product("synthetic-dem", "GeoTIFF", width, height);
+        final Band band = product.addBand("elevation", ProductData.TYPE_FLOAT32);
+        final float[] data = new float[width * height];
+        for (int i = 0; i < data.length; i++) {
+            data[i] = (float) columnValue.applyAsDouble(i % width);
+        }
+        band.setDataElems(data);
+        ImageManager.getInstance().getSourceImage(band, 0);
+        product.setSceneGeoCoding(new CrsGeoCoding(DefaultGeographicCRS.WGS84, width, height,
+                easting, NORTHING, PIXEL_SIZE_DEG, PIXEL_SIZE_DEG));
+        ProductIO.writeProduct(product, file, "GeoTIFF", false);
+        return new FileElevationModel(file, ResamplingFactory.NEAREST_NEIGHBOUR_NAME, noData, false);
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void positionsAreFoundInRastersBeyond180Degrees() throws Exception {
+        final File demFile = File.createTempFile("FileElevationModelTest", ".tif");
+        try {
+            // 0..360 degrees; column c covers c..c+1
+            FileElevationModel dem = model(demFile, 360, 0.5, -9999, c -> c + 1);
+            assertEquals(11, dem.getElevation(new GeoPos(49.0, 10.5)), 0);
+            assertEquals("10 W is 350 E", 351, dem.getElevation(new GeoPos(49.0, -9.5)), 0);
+            dem.dispose();
+            // across the antimeridian: 170 E to 170 W
+            dem = model(demFile, 20, 170.5, -9999, c -> c + 1);
+            assertEquals(6, dem.getElevation(new GeoPos(49.0, 175.5)), 0);
+            assertEquals("174.5 W is 185.5 E", 16, dem.getElevation(new GeoPos(49.0, -174.5)), 0);
+            assertEquals(-9999, dem.getElevation(new GeoPos(49.0, -160.0)), 0);
+            assertEquals(-9999, dem.getElevation(new GeoPos(49.0, 0.0)), 0);
+            dem.dispose();
+        } finally {
+            demFile.delete();
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void noDataIsRecognizedInFloatSamples() throws Exception {
+        final File demFile = File.createTempFile("FileElevationModelTest", ".tif");
+        try {
+            // -9999.9 has no exact float
+            FileElevationModel dem = model(demFile, 4, 10.5, -9999.9, c -> c == 1 ? -9999.9 : c == 2 ? Double.NaN : 5);
+            assertEquals(5.0, dem.getSample(0, 0), 0.0);
+            assertTrue(Double.isNaN(dem.getSample(1, 0)));
+            assertTrue(Double.isNaN(dem.getSample(2, 0)));
+            assertEquals(-9999.9, dem.getElevation(new GeoPos(49.0, 11.5)), 0.0);
+            assertEquals(-9999.9, dem.getElevation(new GeoPos(49.0, 12.5)), 0.0);
+            dem.dispose();
+            dem = model(demFile, 4, 10.5, 0.0, c -> c == 1 ? -0.0 : 5);
+            assertTrue("-0.0 is 0", Double.isNaN(dem.getSample(1, 0)));
+            dem.dispose();
         } finally {
             demFile.delete();
         }

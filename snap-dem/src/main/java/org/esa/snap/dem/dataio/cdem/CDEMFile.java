@@ -45,9 +45,9 @@ public final class CDEMFile extends ElevationFile {
         return new CDEMElevationTile(demModel, product);
     }
 
+    /** Only for a sheet that cannot be read: the model downloads the sheets of a folder, which has their names. */
     protected Boolean getRemoteFile() throws IOException {
-        remoteFileExists = false;
-        return false;
+        return getRemoteHttpFile(getRemoteHTTP() + localFile.getParentFile().getName() + '/');
     }
 
     public static String getRemoteHTTP() {

@@ -15,6 +15,7 @@
  */
 package org.esa.snap.stac;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.NullProgressMonitor;
 import com.bc.ceres.core.ProgressMonitor;
 import eu.esa.snap.core.util.ProgressMonitorContext;
@@ -105,6 +106,7 @@ public class TestStacClientDownload {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testDownload() throws Exception {
         final StacClient client = new StacClient(root);
         for (int i = 0; i < 2; i++) {   // the second one replaces the file
@@ -116,16 +118,19 @@ public class TestStacClientDownload {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testHttpErrorLeavesNoFile() {
         assertDownloadFails(new StacClient(root), root + "/missing.tif", "404");
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testFailedSigningIsReported() {
         assertDownloadFails(new StacClient(root, url -> null), root + "/good.tif", "sign");
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testServerErrorIsTriedAgainButNotFound() throws Exception {
         final AtomicInteger flaky = new AtomicInteger();
         server.createContext("/flaky.tif", exchange -> {
@@ -158,6 +163,7 @@ public class TestStacClientDownload {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testOpenFileIsReplacedOnlyByACompleteCopy() throws Exception {
         assumeTrue("only Windows refuses to replace an open file", File.separatorChar == '\\');
         folder.mkdirs();
@@ -183,6 +189,7 @@ public class TestStacClientDownload {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testTruncatedDownloadLeavesNoFile() throws Exception {
         // announces 100 bytes, sends 10 and closes the connection
         try (ServerSocket socket = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
@@ -210,6 +217,7 @@ public class TestStacClientDownload {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testSigningThatThrowsIsAnIOExceptionAndNotTriedAgain() {
         final AtomicInteger signings = new AtomicInteger();
         final StacClient client = new StacClient(root, url -> {
@@ -222,6 +230,7 @@ public class TestStacClientDownload {
     }
 
     @Test
+    @STTM("SNAP-4411")
     public void testEachAttemptSignsAgain() throws Exception {
         // a signature may expire between the attempts
         final AtomicInteger signings = new AtomicInteger();
@@ -238,6 +247,7 @@ public class TestStacClientDownload {
     }
 
     @Test(timeout = 60000)
+    @STTM("SNAP-4411")
     public void testCancelStopsWithinAFile() throws Exception {
         // 64 MB: far more than is received before the cancellation is noticed
         final CountDownLatch over = new CountDownLatch(1);
@@ -290,6 +300,7 @@ public class TestStacClientDownload {
     }
 
     @Test(timeout = 60000)
+    @STTM("SNAP-4411")
     public void testCancelEndsTheWaitForAnotherAttempt() {
         final AtomicInteger requests = new AtomicInteger();
         final ProgressMonitor pm = cancelledAfterFirstRequest("/busy.tif", requests);
@@ -306,6 +317,7 @@ public class TestStacClientDownload {
     }
 
     @Test(timeout = 60000)
+    @STTM("SNAP-4411")
     public void testCancelEndsTheSigning() throws Exception {
         final AtomicInteger requests = new AtomicInteger();
         final ProgressMonitor pm = cancelledAfterFirstRequest("/sign", requests);
@@ -319,6 +331,7 @@ public class TestStacClientDownload {
     }
 
     @Test(timeout = 60000)
+    @STTM("SNAP-4411")
     public void testInterruptStopsTheAttempts() throws Exception {
         final AtomicInteger requests = new AtomicInteger();
         final CountDownLatch requested = new CountDownLatch(1);

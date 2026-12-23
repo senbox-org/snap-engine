@@ -1,5 +1,6 @@
 package org.esa.snap.core.dataop.dem;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.ProgressMonitor;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.GeoPos;
@@ -25,7 +26,8 @@ public class BaseElevationTileReadFailureTest {
     private static final float NO_DATA = -32768f;
 
     @Test
-    public void aLineThatKeepsFailingReadsAsNoDataWithoutBlankingTheOtherLines() throws Exception {
+    @STTM("SNAP-4411")
+    public void aLineThatKeepsFailingIsAnErrorWithoutLosingTheOtherLines() throws Exception {
         final Model model = new Model();
         final AtomicInteger readsOfBadLine = new AtomicInteger();
         final Product product = productWithBand(new Band("elevation", ProductData.TYPE_FLOAT32, SIZE, SIZE) {
@@ -41,11 +43,8 @@ public class BaseElevationTileReadFailureTest {
         });
         final BaseElevationTile tile = new NoGeoidTile(model, product);
         try {
-            for (int i = 0; i < BaseElevationTile.MAX_READ_FAILURES; i++) {
-                assertThrows(IOException.class, () -> tile.getSample(0, BAD_LINE));
-            }
             for (int i = 0; i < 100; i++) {
-                assertEquals(NO_DATA, tile.getSample(i % SIZE, BAD_LINE), 0f);
+                assertThrows("must never become no-data", IOException.class, () -> tile.getSample(0, BAD_LINE));
             }
             assertEquals("a failing line must stop being read after " + BaseElevationTile.MAX_READ_FAILURES
                                  + " failures", BaseElevationTile.MAX_READ_FAILURES, readsOfBadLine.get());
@@ -61,6 +60,31 @@ public class BaseElevationTileReadFailureTest {
     }
 
     @Test
+    @STTM("SNAP-4411")
+    public void aPassingReadErrorIsNotSeenByTheCaller() throws Exception {
+        final Model model = new Model();
+        final AtomicInteger reads = new AtomicInteger();
+        final Product product = productWithBand(new Band("elevation", ProductData.TYPE_FLOAT32, SIZE, SIZE) {
+            @Override
+            public float[] readPixels(int x, int y, int w, int h, float[] pixels, ProgressMonitor pm) throws IOException {
+                if (reads.incrementAndGet() < BaseElevationTile.MAX_READ_FAILURES) {
+                    throw new IOException("network share");
+                }
+                Arrays.fill(pixels, 100f);
+                return pixels;
+            }
+        });
+        final BaseElevationTile tile = new NoGeoidTile(model, product);
+        try {
+            assertEquals(100f, tile.getSample(0, 0), 0f);
+        } finally {
+            tile.dispose();
+            model.dispose();
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4411")
     public void aGeoidFailureDoesNotMarkLinesUnreadableAndRecovers() throws Exception {
         final Model model = new Model();
         final AtomicInteger reads = new AtomicInteger();

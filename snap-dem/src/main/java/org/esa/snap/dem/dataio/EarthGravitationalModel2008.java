@@ -129,7 +129,7 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
 
     /**
      * Loads the grid from {@code dir}, fetching it first if it is missing. A local copy that cannot be read
-     * (an interrupted or damaged download) would otherwise fail forever, so it is deleted and fetched once more.
+     * (an interrupted or damaged download) would otherwise fail forever, so it is fetched once more.
      */
     static EarthGravitationalModel2008 load(final File dir, final ZipFetcher fetcher) throws IOException {
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
@@ -142,10 +142,8 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
         try {
             return new EarthGravitationalModel2008(zip);
         } catch (IOException corrupt) {
-            SystemUtils.LOG.warning("Discarding unreadable " + zip + ": " + corrupt.getMessage());
-            if (!zip.delete()) {
-                throw corrupt;
-            }
+            // replaced by the download only when that is complete: the read error may be a passing one
+            SystemUtils.LOG.warning("Replacing unreadable " + zip + ": " + corrupt.getMessage());
             return new EarthGravitationalModel2008(fetcher.fetch(new File(dir, ZIPNAME)));
         }
     }

@@ -17,6 +17,7 @@ package org.esa.snap.core.dataop.dem;
 
 import com.bc.ceres.core.ProgressMonitor;
 import org.esa.snap.core.dataio.ProductReader;
+import org.esa.snap.core.dataio.ProductReaderPlugIn;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.dataop.downloadable.DownloadStatusManager;
 import org.esa.snap.core.dataop.downloadable.StatusProgressMonitor;
@@ -24,13 +25,13 @@ import org.esa.snap.core.dataop.downloadable.FtpDownloader;
 import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUtils;
+import org.esa.snap.core.util.io.TiffFiles;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -43,14 +44,21 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.zip.ZipEntry;
 import java.util.logging.Level;
 import java.util.zip.ZipFile;
 
 /**
  * Holds information about a dem file.
+ * <p>
+ * {@link #getTile()} returns null only where there is no DEM tile (the server says so, or the file is disposed). A
+ * tile that exists but could not be fetched or read is an IOException, also while no new attempt is made, so that a
+ * failure never ends up as no-data in a product.
  */
 public abstract class ElevationFile {
 
@@ -68,7 +76,6 @@ public abstract class ElevationFile {
     protected final ProductReader productReader;
     private volatile boolean localFileExists = false;
     protected volatile boolean remoteFileExists = true;
-    private boolean errorInLocalFile = false;
     // volatile: getTile() reads it without a lock on every DEM sample, from many threads
     protected volatile ElevationTile tile = null;
     private volatile boolean disposed = false;
@@ -81,7 +88,23 @@ public abstract class ElevationFile {
     private long lastFailedCycleNanos = Long.MIN_VALUE;
     // an unreadable cached file renamed to <name>.bad while a fresh copy is downloaded (see discardUnreadableLocalFile)
     private boolean cachedCopySetAside = false;
+    // Counts discards that led to a new copy, or whose file could not be replaced: an offline session must not use
+    // them up
     private int discardedLocalFiles = 0;
+    // When a set-aside copy was put back after a failed re-download: until the backoff is over it is served as it is
+    private long restoredAtNanos = Long.MIN_VALUE;
+    // Why there is no tile although there should be one; null if there is a tile or none exists. Guarded by this;
+    // threads without the lock get it from noTile
+    private IOException failure = null;
+    // What getTile() answers without taking the lock while there is no tile. Published as one object when an attempt
+    // has ended, so no thread can see half of a state change and take a failed tile for a missing one
+    private volatile NoTile noTile = null;
+    // While a download is to replace a local copy: "not found" then does not mean that there is no tile
+    private volatile boolean replacingLocalCopy = false;
+    private volatile boolean closing = false;
+    private boolean completenessChecked = false;
+    // Set-aside copies of files being downloaded again by some model of this session: not stranded ones
+    private static final Set<Path> SET_ASIDE_IN_USE = ConcurrentHashMap.newKeySet();
     // A re-downloaded file that is unreadable again points at the server copy: stop after this many
     static final int MAX_DISCARDED_LOCAL_FILES = 2;
 
@@ -92,10 +115,15 @@ public abstract class ElevationFile {
         this.productReader = reader;
     }
 
-    public synchronized void dispose() {
+    public void dispose() {
+        closing = true;   // ends a running download, which holds the lock
+        disposeLocked();
+    }
+
+    private synchronized void disposeLocked() {
         disposed = true;
         // a re-download that never finished (cancelled run, closed session) must not leave the cached copy aside
-        restoreSetAsideCopy();
+        restoreSetAsideCopy(false);
         try {
             if (ftp != null) {
                 ftp.disconnect();
@@ -122,8 +150,9 @@ public abstract class ElevationFile {
     public final ElevationTile getTile() throws IOException {
         // Hot path, called per DEM sample: no cancellation check when nothing has to be loaded.
         final ElevationTile loaded = tile;
-        if (loaded != null ? !loaded.isDisposed() : isKnownAbsent() || isInFailureBackoff()) {
-            return loaded;
+        final NoTile state = noTile;   // read once: another thread may load the tile meanwhile
+        if (loaded != null ? !loaded.isDisposed() : disposed || answers(state)) {
+            return loaded != null ? loaded : absentOrFailed(state);
         }
         return getTile(ProgressMonitorContext.getCurrentProgressMonitor());
     }
@@ -131,8 +160,9 @@ public abstract class ElevationFile {
     public final ElevationTile getTile(ProgressMonitor progressMonitor) throws IOException {
         // Cancellation is checked where the time goes: when a tile has to be found, downloaded or read.
         final ElevationTile loaded = tile;
-        if (loaded != null ? !loaded.isDisposed() : isKnownAbsent() || isInFailureBackoff()) {
-            return loaded;
+        final NoTile state = noTile;   // read once: another thread may load the tile meanwhile
+        if (loaded != null ? !loaded.isDisposed() : disposed || answers(state)) {
+            return loaded != null ? loaded : absentOrFailed(state);
         }
         // A tile may have been disposed by BaseElevationModel#updateCache's LRU
         // eviction while this ElevationFile still holds a reference to it. Treat
@@ -157,24 +187,49 @@ public abstract class ElevationFile {
             return current;
         }
         tile = null;
-        if (isKnownAbsent() || isInFailureBackoff()) {
-            return null;
+        if (answers(noTile)) {
+            return absentOrFailed(noTile);
         }
-        getFile(progressMonitor);
-        return tile;
+        try {
+            getFile(progressMonitor);
+        } finally {
+            replacingLocalCopy = false;
+            final boolean forGood = !remoteFileExists && !localFileExists;
+            noTile = tile == null && (forGood || lastFailureTimeNanos != Long.MIN_VALUE)
+                    ? new NoTile(failure, forGood, lastFailureTimeNanos) : null;
+        }
+        return tile != null ? tile : absentOrFailed(new NoTile(failure, false, 0));
     }
 
-    private boolean isKnownAbsent() {
-        return disposed || (!remoteFileExists && !localFileExists);
+    private static final class NoTile {
+        /** null if there is no tile here at all */
+        private final IOException failure;
+        private final boolean forGood;
+        private final long sinceNanos;
+
+        private NoTile(final IOException failure, final boolean forGood, final long sinceNanos) {
+            this.failure = failure;
+            this.forGood = forGood;
+            this.sinceNanos = sinceNanos;
+        }
     }
 
-    private boolean isInFailureBackoff() {
-        final long failedAt = lastFailureTimeNanos;
-        return failedAt != Long.MIN_VALUE && (System.nanoTime() - failedAt) < getFailureBackoffNanos();
+    /** @return true if no new attempt is made (yet) to get the tile */
+    private boolean answers(final NoTile state) {
+        return state != null && (state.forGood || System.nanoTime() - state.sinceNanos < getFailureBackoffNanos());
+    }
+
+    /** @return null if there is no tile here; throws if there should be one */
+    private ElevationTile absentOrFailed(final NoTile state) throws IOException {
+        final IOException e = state != null ? state.failure : null;
+        if (e != null && !disposed) {
+            throw new IOException("DEM tile " + getFileName() + " is not available: " + e.getMessage(), e);
+        }
+        return null;
     }
 
     /**
-     * @return how long a file whose fetch failed reads as no-data before it is tried again
+     * @return how long a file whose fetch failed keeps failing before it is tried again
      */
     protected long getFailureBackoffNanos() {
         return TRANSIENT_FAILURE_BACKOFF_NANOS;
@@ -189,9 +244,13 @@ public abstract class ElevationFile {
     }
 
     private synchronized void getFile(ProgressMonitor progressMonitor) throws IOException {
+        Exception localError = null;
+        boolean downloaded = false;
+        failure = null;
         try {
             if (tile != null) return;
-            if (!localFileExists && !errorInLocalFile) {
+            if (!localFileExists) {
+                // looked at again in every attempt: it may be repaired, and as long as it is there the tile exists
                 adoptStrandedCopies();
                 localFileExists = findLocalFile();
             }
@@ -205,51 +264,78 @@ public abstract class ElevationFile {
                     }
                     SystemUtils.LOG.warning("Cached DEM file " + localFile.getName() + " is unreadable ("
                                                     + e.getMessage() + "); downloading it again");
+                    localError = e;
+                    failure = asIOException(e);   // stays the reason if the download finds nothing to fetch
                 }
                 if (tile == null && remoteFileExists) {
                     // unreadable cached copy (e.g. truncated by an older downloader): replace it now
                     // instead of serving no-data until the next cycle
                     localFileExists = false;
-                    errorInLocalFile = true;
                 }
             }
             if (tile == null && !localFileExists && remoteFileExists) {
+                replacingLocalCopy = localError != null || cachedCopySetAside;
                 if (getRemoteFileRetrying(progressMonitor)) {
+                    downloaded = true;
+                    completenessChecked = false;
                     getLocalFile();
+                } else if (replacingLocalCopy) {
+                    // The server has no such tile, but there is one: no no-data tile may stand in for it
+                    tile = null;
+                    if (remoteFileExists) {
+                        // "not found" is told by remoteFileExists; this was a failure, e.g. of an FTP transfer
+                        throw new IOException("the download failed", localError);
+                    }
+                    if (cachedCopySetAside) {
+                        failure = new IOException("its local file is damaged, and the server does not have it");
+                        restoreSetAsideCopy(false);
+                        getLocalFile();   // its other blocks are good, the damaged one stays an error
+                    }
                 }
             }
             if (tile != null) {
-                errorInLocalFile = false;
+                failure = null;
                 lastFailureTimeNanos = Long.MIN_VALUE;
-                failedRemoteCycles = 0;
-                firstFailedCycleNanos = Long.MIN_VALUE;
+                if (downloaded || restoredAtNanos == Long.MIN_VALUE) {
+                    // a cached copy put back after a failed download is no success of the download
+                    failedRemoteCycles = 0;
+                    firstFailedCycleNanos = Long.MIN_VALUE;
+                    restoredAtNanos = Long.MIN_VALUE;
+                }
                 if (cachedCopySetAside) {
                     if (localFile.exists() || localZipFile.exists()) {
+                        discardedLocalFiles++;
                         dropSetAsideCopy();
                     } else {
                         // served without a local file (e.g. a no-data tile for "not found"): keep the cached copy
-                        restoreSetAsideCopy();
+                        restoreSetAsideCopy(false);
                     }
                 }
             } else {
                 if (!remoteFileExists && localFileExists) {
                     SystemUtils.LOG.severe("Unable to read product " + localFile.getAbsolutePath());
+                    failure = new IOException("unable to read " + localFile);
                 } else if (remoteFileExists) {
+                    failure = new IOException("the download gave no readable file", localError);
                     recordFailedCycle(true);
                 }
+                // else with a localError: nothing to download, but the local data is unreadable, not missing
                 localFileExists = false;
-                errorInLocalFile = true;
-                restoreSetAsideCopy();
+                restoreSetAsideCopy(downloaded);
             }
         } catch (CancellationException e) {
-            restoreSetAsideCopy(); // a cancelled re-download must not cost the cached copy
+            restoreSetAsideCopy(downloaded); // a cancelled re-download must not cost the cached copy
             throw e;
         } catch (IOException | RuntimeException e) {
             // RuntimeException too: a corrupt file can make a reader throw one, and it must count as a failure
             // (backoff, then give up) instead of being read again on every sample
             tile = null;
             localFileExists = false;
-            errorInLocalFile = true;
+            failure = asIOException(e);
+            if (closing) {
+                restoreSetAsideCopy(downloaded);   // dispose() does not know that the new copy is no good
+                return;
+            }
             if (isProgrammingError(e)) {
                 // a bug, not a bad file: downloading again cannot help, so fail once, loudly
                 SystemUtils.LOG.log(Level.SEVERE, "DEM tile " + getFileName() + " cannot be read", e);
@@ -266,7 +352,7 @@ public abstract class ElevationFile {
                 // an attempt skipped because the host is down is no real try: it counts only towards the deadline
                 recordFailedCycle(!RemoteDemAccess.isHostUnavailable(e));
             }
-            restoreSetAsideCopy();
+            restoreSetAsideCopy(downloaded);
             if (e.getCause() instanceof UnsupportedOperationException) {
                 unrecoverableError = true;
             }
@@ -303,7 +389,7 @@ public abstract class ElevationFile {
                                                ? failedRemoteCycles + " failed attempts"
                                                : TimeUnit.NANOSECONDS.toMinutes(now - firstFailedCycleNanos)
                                                  + " minutes of failures (host unreachable)")
-                                            + "; it reads as no-data from now on");
+                                            + "; it is not tried again in this session");
         } else {
             lastFailureTimeNanos = now;
         }
@@ -327,7 +413,7 @@ public abstract class ElevationFile {
             try {
                 return getRemoteFile(progressMonitor);
             } catch (IOException e) {
-                if (attempt >= REMOTE_RETRY_DELAYS_MILLIS.length || !remoteFileExists
+                if (attempt >= REMOTE_RETRY_DELAYS_MILLIS.length || !remoteFileExists || closing
                         || e.getCause() instanceof UnsupportedOperationException || !RemoteDemAccess.isRetryable(e)) {
                     throw e;
                 }
@@ -345,10 +431,11 @@ public abstract class ElevationFile {
 
     /**
      * Called when the tile built from the cached file fails to read data although its header was fine (e.g. a
-     * file truncated by an older, non-atomic downloader). Disposes the tile and sets the cached file aside as
-     * {@code <name>.bad} so the next access downloads it again, instead of every run failing on the same block. If
-     * that download fails the cached copy is put back; once a new copy is in place the old one is deleted. Gives
-     * up after {@link #MAX_DISCARDED_LOCAL_FILES} discards. Local-only DEM files are never touched.
+     * damaged one). Disposes the tile and sets the cached file aside as {@code <name>.bad} so the next access
+     * downloads it again, instead of every run failing on the same block. If that download fails the cached copy is
+     * put back; once a new copy is in place the old one is deleted. Gives up after
+     * {@link #MAX_DISCARDED_LOCAL_FILES} new copies. When there is nothing to download, or a download has just failed,
+     * the tile stays in use: its other blocks are good. Local-only DEM files are never touched.
      *
      * @param failedTile the tile whose read failed: a late report about a tile that was already replaced is
      *                   ignored, so it cannot discard a freshly downloaded good file
@@ -357,49 +444,65 @@ public abstract class ElevationFile {
         if (disposed || failedTile == null || failedTile != tile) {
             return;
         }
-        final ElevationTile current = tile;
-        tile = null;
-        if (current != null) {
-            try {
-                current.dispose();
-            } catch (Exception e) {
-                SystemUtils.LOG.fine("Error disposing tile " + getFileName() + ": " + e.getMessage());
-            }
-        }
-        localFileExists = false;
-        errorInLocalFile = true;
         if (!remoteFileExists) {
-            SystemUtils.LOG.severe("DEM file " + localFile.getAbsolutePath() + " is unreadable: " + cause);
+            SystemUtils.LOG.severe("DEM file " + localFile.getAbsolutePath() + " is partly unreadable: " + cause);
             return;
         }
-        discardedLocalFiles++;
-        if (discardedLocalFiles > MAX_DISCARDED_LOCAL_FILES) {
+        if (restoredAtNanos != Long.MIN_VALUE && System.nanoTime() - restoredAtNanos < getFailureBackoffNanos()) {
+            return;
+        }
+        if (discardedLocalFiles >= MAX_DISCARDED_LOCAL_FILES) {
             remoteFileExists = false;
             SystemUtils.LOG.warning("Giving up on DEM tile " + getFileName() + ": unreadable again after "
                                             + MAX_DISCARDED_LOCAL_FILES + " downloads (" + cause + ")");
             return;
         }
-        SystemUtils.LOG.warning("DEM tile " + getFileName() + " is unreadable (" + cause + "); downloading it again");
+        final ElevationTile current = tile;
+        tile = null;
+        try {
+            current.dispose();
+        } catch (Exception e) {
+            SystemUtils.LOG.fine("Error disposing tile " + getFileName() + ": " + e.getMessage());
+        }
+        localFileExists = false;
+        boolean inUse = false;
         // Set aside, not deleted: if the new download fails (offline, server down) the old copy is put back, so a
         // read error that was transient (network share, antivirus lock) cannot cost a good cached file.
         for (File f : new File[]{localFile, localZipFile}) {
             if (f.exists()) {
                 try {
+                    SET_ASIDE_IN_USE.add(setAsidePath(f));
                     Files.move(f.toPath(), setAsidePath(f), StandardCopyOption.REPLACE_EXISTING);
                     cachedCopySetAside = true;
                 } catch (IOException e) {
+                    SET_ASIDE_IN_USE.remove(setAsidePath(f));
                     SystemUtils.LOG.warning("Unable to set aside unreadable DEM file " + f + ": " + e.getMessage());
+                    inUse = true;
                 }
             }
+        }
+        if (inUse) {
+            // e.g. open in another DEM model on Windows: a download could not replace it either. Go on with the
+            // file, whose other blocks are good, and count this so that it ends
+            restoreSetAsideCopy(false);
+            localFileExists = true;
+            restoredAtNanos = System.nanoTime();
+            discardedLocalFiles++;
+        } else {
+            SystemUtils.LOG.warning("DEM tile " + getFileName() + " is unreadable (" + cause + "); downloading it again");
         }
     }
 
     private static Path setAsidePath(final File f) {
-        return new File(f.getParentFile(), f.getName() + ".bad").toPath();
+        return new File(f.getAbsoluteFile().getParentFile(), f.getName() + ".bad").toPath();
     }
 
-    /** After a failed re-download: put the set-aside copy back (unless a new one arrived), to be read again later. */
-    private void restoreSetAsideCopy() {
+    /**
+     * After a failed re-download: put the set-aside copy back (unless a new one arrived), to be read again later.
+     *
+     * @param replaceDownload true if a new copy was downloaded but cannot be read: the old one replaces it
+     */
+    private void restoreSetAsideCopy(final boolean replaceDownload) {
         if (!cachedCopySetAside) {
             return;
         }
@@ -411,19 +514,22 @@ public abstract class ElevationFile {
                 if (!Files.exists(aside)) {
                     continue;
                 }
-                if (f.exists()) {
+                if (f.exists() && !replaceDownload) {
                     Files.delete(aside);
                 } else {
-                    Files.move(aside, f.toPath());
+                    Files.move(aside, f.toPath(), StandardCopyOption.REPLACE_EXISTING);
                     restored = true;
                 }
             } catch (IOException e) {
                 SystemUtils.LOG.warning("Unable to restore DEM file " + f + ": " + e.getMessage());
+            } finally {
+                SET_ASIDE_IN_USE.remove(aside);
             }
         }
         if (restored) {
             localFileExists = true;
-            errorInLocalFile = false;
+            completenessChecked = false;
+            restoredAtNanos = System.nanoTime();
             // read it again right away: the backoff is for the download, and the file is back on disk
             lastFailureTimeNanos = Long.MIN_VALUE;
             SystemUtils.LOG.warning("Could not download DEM tile " + getFileName() + " again; keeping the cached copy");
@@ -437,7 +543,7 @@ public abstract class ElevationFile {
     private void adoptStrandedCopies() {
         for (File f : new File[]{localFile, localZipFile}) {
             final Path aside = setAsidePath(f);
-            if (!Files.exists(aside)) {
+            if (!Files.exists(aside) || SET_ASIDE_IN_USE.contains(aside)) {
                 continue;
             }
             try {
@@ -463,6 +569,8 @@ public abstract class ElevationFile {
                 Files.deleteIfExists(setAsidePath(f));
             } catch (IOException e) {
                 SystemUtils.LOG.fine("Unable to delete " + setAsidePath(f) + ": " + e.getMessage());
+            } finally {
+                SET_ASIDE_IN_USE.remove(setAsidePath(f));
             }
         }
     }
@@ -472,14 +580,65 @@ public abstract class ElevationFile {
         return e instanceof NullPointerException || e instanceof ClassCastException;
     }
 
-    protected void getLocalFile() throws IOException {
-        Product product = null;
-        if (localFile.exists()) {
-            product = productReader.readProductNodes(localFile, null);
-        } else if (localZipFile.exists()) {
-            product = productReader.readProductNodes(localZipFile, null);
-        }
+    private static IOException asIOException(final Exception e) {
+        return e instanceof IOException ? (IOException) e : new IOException(e.toString(), e);
+    }
 
+    /**
+     * Checks a TIFF file for missing data, once per file: the readers return zeros for it instead of failing.
+     */
+    protected final void checkComplete(final File file) throws IOException {
+        if (!completenessChecked && TiffFiles.isTiffName(file)) {
+            TiffFiles.checkComplete(file);
+        }
+        completenessChecked = true;
+    }
+
+    /**
+     * A reader of its own for every load: disposing an evicted tile closes its reader, possibly after another
+     * thread has loaded the tile again.
+     */
+    private ProductReader createReader() {
+        final ProductReaderPlugIn plugIn = productReader.getReaderPlugIn();
+        final ProductReader reader = plugIn != null ? plugIn.createReaderInstance() : null;
+        return reader != null ? reader : productReader;
+    }
+
+    protected void getLocalFile() throws IOException {
+        if (localFile.exists()) {
+            try {
+                checkComplete(localFile);
+                readTile(localFile);
+                return;
+            } catch (IOException | RuntimeException e) {
+                if (e instanceof CancellationException || isProgrammingError(e)
+                        || localFile.equals(localZipFile) || !localZipFile.exists()) {
+                    throw e;
+                }
+                // e.g. a damaged unpacked file next to the archive that was downloaded to replace it
+                SystemUtils.LOG.warning("DEM file " + localFile + " is unreadable (" + e.getMessage() + "); using "
+                                                + localZipFile.getName());
+            }
+        }
+        if (localZipFile.exists()) {
+            readTile(localZipFile);
+        }
+    }
+
+    private void readTile(final File file) throws IOException {
+        final ProductReader reader = createReader();
+        final Product product;
+        try {
+            product = reader.readProductNodes(file, null);
+        } catch (IOException | RuntimeException e) {
+            if (reader != productReader) {
+                try {
+                    reader.close();   // not every reader releases the file when it fails
+                } catch (IOException | RuntimeException ignored) {
+                }
+            }
+            throw e;
+        }
         if (product != null) {
             try {
                 tile = createTile(product);
@@ -487,6 +646,22 @@ public abstract class ElevationFile {
                 product.dispose();
                 throw e;
             }
+        }
+    }
+
+    /** @return true once the DEM is being closed: a running download should end */
+    protected final boolean isClosing() {
+        return closing;
+    }
+
+    /**
+     * To be called by {@link #getRemoteFile} when the server has no such tile and a no-data tile shall stand for it.
+     * It does not where there is a local copy, however damaged.
+     */
+    protected final void setMissingOnServer(final ElevationTile noDataTile) {
+        remoteFileExists = false;
+        if (!replacingLocalCopy) {
+            tile = noDataTile;
         }
     }
 
@@ -504,7 +679,7 @@ public abstract class ElevationFile {
         final String remotePath = baseUrl + localZipFile.getName();
         SystemUtils.LOG.info("http retrieving " + remotePath);
         try {
-            downloadFile(new URL(remotePath), localZipFile, progressMonitor);
+            downloadFile(new URL(remotePath), localZipFile, progressMonitor, () -> closing);
 
             return true;
         } catch (FileNotFoundException e) {
@@ -527,7 +702,7 @@ public abstract class ElevationFile {
      * @throws IOException if an I/O error occurs
      */
     private static File downloadFile(final URL fileUrl, final File localZipFile) throws IOException {
-        return downloadFile(fileUrl, localZipFile, ProgressMonitorContext.getCurrentProgressMonitor());
+        return downloadFile(fileUrl, localZipFile, ProgressMonitorContext.getCurrentProgressMonitor(), () -> false);
     }
 
     private static URLConnection openConnectionFollowingRedirects(final URL initialUrl) throws IOException {
@@ -565,7 +740,8 @@ public abstract class ElevationFile {
         throw new IOException("Too many redirects retrieving " + initialUrl);
     }
 
-    private static File downloadFile(final URL fileUrl, final File localZipFile, ProgressMonitor progressMonitor) throws IOException {
+    private static File downloadFile(final URL fileUrl, final File localZipFile, ProgressMonitor progressMonitor,
+                                     final BooleanSupplier closing) throws IOException {
         final File parentDir = localZipFile.getParentFile();
         if (parentDir != null && !parentDir.isDirectory()) {
             Files.createDirectories(parentDir.toPath());
@@ -595,10 +771,10 @@ public abstract class ElevationFile {
                              contentLength > 0 && contentLength <= Integer.MAX_VALUE
                                      ? (int) contentLength : ProgressMonitor.UNKNOWN);
 
-            tempFile = Files.createTempFile(outputFile.getParentFile().toPath(), outputFile.getName() + ".", ".part");
+            tempFile = RemoteDemAccess.createPartFile(outputFile.toPath());
             long totalRead = 0;
             try (final InputStream is = new BufferedInputStream(urlConnection.getInputStream());
-                 final OutputStream os = new BufferedOutputStream(new FileOutputStream(tempFile.toFile()))) {
+                 final OutputStream os = new BufferedOutputStream(Files.newOutputStream(tempFile))) {
 
                 final int size = 32768;
                 final byte[] buf = new byte[size];
@@ -606,6 +782,9 @@ public abstract class ElevationFile {
                 ProgressMonitorContext.checkCanceled(progressMonitor);
                 while ((n = is.read(buf, 0, size)) > -1) {
                     ProgressMonitorContext.checkCanceled(progressMonitor);
+                    if (closing.getAsBoolean()) {
+                        throw new IOException("the DEM was closed during the download of " + fileUrl);
+                    }
                     os.write(buf, 0, n);
                     totalRead += n;
                     if (contentLength > 0 && contentLength <= Integer.MAX_VALUE) {
@@ -674,9 +853,10 @@ public abstract class ElevationFile {
 
             if (ftp == null) {
                 unrecoverableError = false;      // allow to continue
+                failure = new IOException("Failed to connect to FTP " + remoteFTP +
+                        '\n' + e.getMessage(), e);
                 remoteFileExists = false;
-                throw new IOException("Failed to connect to FTP " + remoteFTP +
-                        '\n' + e.getMessage());
+                throw failure;
             }
             resetFtpConnection();
         }
