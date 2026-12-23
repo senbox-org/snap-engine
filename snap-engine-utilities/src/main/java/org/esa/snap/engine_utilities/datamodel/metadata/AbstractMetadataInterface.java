@@ -16,7 +16,13 @@
 package org.esa.snap.engine_utilities.datamodel.metadata;
 
 /**
+ * @deprecated not used outside this module and parallel to
+ * {@link org.esa.snap.engine_utilities.datamodel.AbstractMetadata}, which every reader and operator uses; it will
+ * be removed. (Its metadata version and layout differ from that class: SAR attributes live in a SAR_Metadata
+ * sub-element here, flat at the root there.)
+ * <p>
  * Interface into AbstractedMetadata
  */
+@Deprecated(forRemoval = true)
 public interface AbstractMetadataInterface {
 }

@@ -59,4 +59,35 @@ public class TestMathUtils {
         double yExpected = -0.06751353045007909;
         assertEquals(yExpected, y, EPS);
     }
+
+    @Test
+    public void testLagrangeWeightsInsideAndOutside() {
+        // whole-second orbit epochs: the extrapolation branch used to turn them into equal fractions -> NaN weights
+        final double[] pos = {10.0, 20.0, 30.0, 40.0};
+        final double[] val = {1.0, 4.0, 9.0, 16.0};  // (x/10)^2: exactly representable by a cubic
+        for (double x : new double[]{25.0, 45.0, 5.0}) {
+            final double[] w = Maths.lagrangeWeight(pos, x);
+            double v = 0;
+            for (int i = 0; i < pos.length; i++) {
+                v += w[i] * val[i];
+            }
+            assertEquals("at " + x, (x / 10) * (x / 10), v, 1e-9);
+        }
+    }
+
+    @Test
+    public void testLagrangeEightOrder() {
+        final double[] samples = new double[9];
+        for (int i = 0; i < 9; i++) {
+            samples[i] = 2 * i + 1;
+        }
+        assertEquals(8.0, Maths.lagrangeEightOrderInterpolation(samples, 3.5), 1e-9);
+        assertEquals(7.0, Maths.lagrangeEightOrderInterpolation(samples, 3.0), 0);
+        try {
+            Maths.lagrangeEightOrderInterpolation(new double[10], 1.5);
+            org.junit.Assert.fail("must reject 10 samples (it threw ArrayIndexOutOfBounds; fewer gave garbage)");
+        } catch (IllegalArgumentException expected) {
+            // ok
+        }
+    }
 }

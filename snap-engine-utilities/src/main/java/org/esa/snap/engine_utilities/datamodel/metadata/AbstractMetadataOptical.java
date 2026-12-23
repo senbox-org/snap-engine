@@ -23,8 +23,14 @@ import org.esa.snap.core.datamodel.ProductData;
 import java.io.IOException;
 
 /**
+ * @deprecated not used outside this module and parallel to
+ * {@link org.esa.snap.engine_utilities.datamodel.AbstractMetadata}, which every reader and operator uses; it will
+ * be removed. (Its metadata version and layout differ from that class: SAR attributes live in a SAR_Metadata
+ * sub-element here, flat at the root there.)
+ * <p>
  * Creates a generic interface to optical metadata
  */
+@Deprecated(forRemoval = true)
 public class AbstractMetadataOptical extends AbstractMetadataBase implements AbstractMetadataInterface {
     /**
      * If AbstractedMetadata is modified by adding new attributes then this version number needs to be incremented

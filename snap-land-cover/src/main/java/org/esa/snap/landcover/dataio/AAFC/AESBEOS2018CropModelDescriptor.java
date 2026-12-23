@@ -45,7 +45,7 @@ public class AESBEOS2018CropModelDescriptor extends AbstractLandCoverModelDescri
     };
 
     public AESBEOS2018CropModelDescriptor() {
-        remotePath = "http://step.esa.int/auxdata/landcover/AAFC/AESB_EOS_Crop_2018/";
+        remotePath = "https://step.esa.int/auxdata/landcover/AAFC/AESB_EOS_Crop_2018/";
         name = NAME;
         NO_DATA_VALUE = -9999d;
         installDir = INSTALL_DIR;

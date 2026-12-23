@@ -119,6 +119,22 @@ public class CrsTileGeoPosInterpolatorTest {
         assertTrue("max error " + s.maxErr, s.maxErr <= TOL);
     }
 
+    /**
+     * 120 m UTM pixels at 60N: 32-pixel cells miss the tolerance and are split once (about four times as many exact
+     * nodes as without a split, far fewer than all-exact). No other test reached the split path: the existing
+     * "forces refinement" case goes all-exact.
+     */
+    @Test
+    @STTM("SNAP-4390")
+    public void cellsAreSplitAndStillWithinTolerance() throws Exception {
+        final CrsGeoCoding gc = utmGeoCoding("EPSG:32632", 13.0, 60.0, 120.0, 600, 600);
+        final Stats s = compare(gc, 40, 40, 512, 512);
+        assertTrue("max error " + s.maxErr, s.maxErr <= TOL);
+        assertEquals(0, s.nanMismatch);
+        assertTrue("split path not taken: exact fraction " + s.exactFraction, s.exactFraction > 0.015);
+        assertTrue("went all-exact: exact fraction " + s.exactFraction, s.exactFraction < 0.1);
+    }
+
     // ------------------------------------------------------------------------------------------------
 
     static CrsGeoCoding utmGeoCoding(String epsg, double lonCentre, double latCentre, double pixelSize,

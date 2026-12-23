@@ -39,7 +39,7 @@ import java.awt.Dimension;
 import java.awt.RenderingHints;
 import java.io.File;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -246,7 +246,8 @@ public class GPF {
                         String.format("Unknown operator '%s'. Is the name correctly spelled?", operatorName));
             }
 
-            sourceProductMap = new HashMap<>(sourceProducts.length * 3);
+            // in the given order: for some operators (e.g. mosaics) it matters
+            sourceProductMap = new LinkedHashMap<>(sourceProducts.length * 3);
             OperatorDescriptor operatorDescriptor = operatorSpi.getOperatorDescriptor();
             SourceProductDescriptor[] sourceProductDescriptors = operatorDescriptor.getSourceProductDescriptors();
             if(sourceProductDescriptors.length > 0) {

@@ -72,7 +72,7 @@ public class GlobCoverModelDescriptor extends AbstractLandCoverModelDescriptor {
     };
 
     public GlobCoverModelDescriptor() {
-        remotePath = "http://step.esa.int/auxdata/landcover/globcover/";
+        remotePath = "https://step.esa.int/auxdata/landcover/globcover/";
         name = NAME;
         NO_DATA_VALUE = 230;
         installDir = INSTALL_DIR;

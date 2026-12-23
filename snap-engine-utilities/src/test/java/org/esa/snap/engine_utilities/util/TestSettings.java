@@ -50,9 +50,12 @@ public class TestSettings {
     public void testLoadSettings() {
         final Settings settings = Settings.instance();
 
-        String value1 = settings.get("AuxData.envisatAuxDataPath");
+        String value1 = settings.get("OrbitFiles.dorisVOROrbitPath");
+        assertFalse(value1.isEmpty());
+        assertFalse("variables must be expanded: " + value1, value1.contains("${"));
 
         String value2 = settings.get("DEM.srtm3GeoTiffDEM_FTP");
+        assertFalse(value2.isEmpty());
     }
 
     @Test
@@ -71,7 +74,7 @@ public class TestSettings {
     @Test
     public void testVariableReplacement() {
         String value3 = Settings.instance().get("demPath");
-        assert(!value3.contains("AuxDataPath"));
+        assertFalse(value3, value3.contains("AuxDataPath"));
     }
 
     @Test
@@ -79,7 +82,7 @@ public class TestSettings {
         final Settings settings = Settings.instance();
 
         String value = settings.get("DEM.srtm3GeoTiffDEM_FTP");
-        assert (!value.isEmpty());
+        assertFalse(value.isEmpty());
     }
 
     @Test
@@ -87,6 +90,70 @@ public class TestSettings {
         final Settings settings = Settings.instance();
 
         String value = settings.get("string not found");
-        assert (value.isEmpty());
+        assertTrue(value.isEmpty());
+    }
+
+    @Test
+    public void testAuxdataIsDownloadedOverHttps() throws IOException {
+        final Path moduleCopy = java.nio.file.Paths.get("src/main/resources/etc/snap.auxdata.properties");
+        if (!Files.exists(moduleCopy)) {
+            return; // not run from the module folder
+        }
+        final String module = new String(Files.readAllBytes(moduleCopy), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse("auxdata must be fetched over https", module.contains("http://step.esa.int"));
+        // remote folders get file names appended: ".../Doris/vor" + "2008.zip" asked for ".../Doris/vor2008.zip"
+        for (String line : module.split("\r?\n")) {
+            final int eq = line.indexOf('=');
+            if (!line.trim().startsWith("#") && eq > 0) {
+                final String value = line.substring(eq + 1).trim();
+                if (value.startsWith("https://") && !value.substring(value.lastIndexOf('/') + 1).contains(".")) {
+                    assertTrue("a remote folder must end with '/': " + line, value.endsWith("/"));
+                }
+            }
+        }
+
+        final Path installedCopy = java.nio.file.Paths.get("../etc/snap.auxdata.properties");
+        if (Files.exists(installedCopy)) {
+            final String installed = new String(Files.readAllBytes(installedCopy), java.nio.charset.StandardCharsets.UTF_8);
+            assertEquals("the module copy of snap.auxdata.properties must match etc/",
+                         installed.replace("\r\n", "\n"), module.replace("\r\n", "\n"));
+        }
+    }
+
+    @Test
+    public void testMissingKeyIsNotTheFileSystemRoot() {
+        assertEquals("", Settings.getPath("No.such.key"));
+        assertEquals("used to be \"/\"", "", Settings.getPath("No.such.key"));
+    }
+
+    @Test
+    public void testSystemPropertyOverridesBothGetters() {
+        final String key = "Test.override." + System.nanoTime();
+        System.setProperty(key, "${AuxDataPath}/override");
+        try {
+            final String expected = Settings.instance().get("AuxDataPath") + "/override";
+            assertEquals(expected, Settings.instance().get(key));
+            assertEquals(expected, Settings.instance().get(key, "default"));
+            assertTrue(Settings.getPath(key).endsWith("/override/"));
+        } finally {
+            System.clearProperty(key);
+        }
+    }
+
+    @Test
+    public void testExpansionStopsOnCycles() {
+        final String a = "Test.cycleA." + System.nanoTime();
+        final String b = "Test.cycleB." + System.nanoTime();
+        System.setProperty(a, "${" + b + "}");
+        System.setProperty(b, "${" + a + "}");
+        try {
+            // must return (it looped forever in the preferences' own resolver)
+            assertNotNull(Settings.instance().get(a));
+            System.setProperty(a, "x${" + a + "}");
+            assertEquals("x${" + a + "}", Settings.instance().get(a));
+        } finally {
+            System.clearProperty(a);
+            System.clearProperty(b);
+        }
     }
 }

@@ -21,11 +21,18 @@ import org.esa.snap.core.datamodel.MetadataElement;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.util.StringUtils;
+import org.esa.snap.core.util.SystemUtils;
 
 import java.text.DateFormat;
 import java.text.ParseException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Creates a generic interface to metadata
@@ -39,6 +46,10 @@ public final class AbstractMetadata {
 
     /**
      * Default no data values
+     */
+    /**
+     * Value of a numeric attribute that has not been set. A real value of 99999 cannot be told apart from it:
+     * {@link #getAttributeInt}/{@link #getAttributeDouble} report such an attribute as not set.
      */
     public static final int NO_METADATA = 99999;
     public static final short NO_METADATA_BYTE = 0;
@@ -490,10 +501,21 @@ public final class AbstractMetadata {
             attrib = new MetadataAttribute(tag, ProductData.TYPE_ASCII);
             dest.addAttribute(attrib);
         }
-        if (value == null || value.isEmpty())
-            attrib.getData().setElems(NO_METADATA_STRING);
-        else
-            attrib.getData().setElems(value);
+        final String text = (value == null || value.isEmpty()) ? NO_METADATA_STRING : value;
+        final ProductData data = attrib.getData();
+        if (data instanceof ProductData.ASCII) {
+            data.setElems(text);
+        } else if (data instanceof ProductData.UTC) {
+            data.setElems(parseUTC(text).getArray());
+        } else {
+            // a numeric attribute: store the number written in the text
+            try {
+                data.setElems(new String[]{text.trim()});
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("Metadata attribute " + tag + " is numeric; '" + value
+                                                           + "' is not a number", e);
+            }
+        }
     }
 
     /**
@@ -506,14 +528,15 @@ public final class AbstractMetadata {
     public static void setAttribute(final MetadataElement dest, final String tag, final ProductData.UTC value) {
         if (dest == null)
             return;
+        if (value == null) {
+            SystemUtils.LOG.fine(tag + " metadata value is null");
+            return;
+        }
         final MetadataAttribute attrib = dest.getAttribute(tag);
-        if (attrib != null && value != null) {
+        if (attrib != null) {
             attrib.getData().setElems(value.getArray());
         } else {
-            if (attrib == null)
-                System.out.println(tag + " not found in metadata");
-            if (value == null)
-                System.out.println(tag + " metadata value is null");
+            dest.setAttributeUTC(tag, value); // creates it, like the String and double setters do
         }
     }
 
@@ -528,10 +551,19 @@ public final class AbstractMetadata {
         if (dest == null)
             return;
         final MetadataAttribute attrib = dest.getAttribute(tag);
-        if (attrib == null)
-            System.out.println(tag + " not found in metadata");
-        else
+        if (attrib == null) {
+            dest.setAttributeInt(tag, value); // creates it, like the String and double setters do
+        } else if (!fitsType(attrib.getDataType(), value)) {
+            // e.g. 99999 written to a UINT8 flag used to be stored as 159: widen the attribute instead
+            final MetadataAttribute wide = new MetadataAttribute(tag, ProductData.TYPE_INT32);
+            wide.setUnit(attrib.getUnit());
+            wide.setDescription(attrib.getDescription());
+            wide.getData().setElemInt(value);
+            dest.removeAttribute(attrib);
+            dest.addAttribute(wide);
+        } else {
             attrib.getData().setElemInt(value);
+        }
     }
 
     /**
@@ -567,43 +599,141 @@ public final class AbstractMetadata {
         }
     }
 
-    public static ProductData.UTC parseUTC(final String timeStr) {
-        try {
-            if (timeStr == null)
-                return NO_METADATA_UTC;
-            return ProductData.UTC.parse(timeStr);
-        } catch (ParseException e) {
-            try {
-                final int dotPos = timeStr.lastIndexOf(".");
-                if (dotPos > 0) {
-                    String fractionString = timeStr.substring(dotPos + 1, timeStr.length());
-                    //fix some ERS times
-                    fractionString = fractionString.replaceAll("-", "");
-                    String newTimeStr = timeStr.substring(0, dotPos) + fractionString;
-                    return ProductData.UTC.parse(newTimeStr);
-                }
-            } catch (ParseException e2) {
-                return NO_METADATA_UTC;
-            }
-        }
-        return NO_METADATA_UTC;
+    /**
+     * @return a new instance equal to {@link #NO_METADATA_UTC}; callers may modify it without affecting the constant
+     */
+    public static ProductData.UTC noMetadataUTC() {
+        return new ProductData.UTC(NO_METADATA_UTC.getMJD());
     }
 
-    public static ProductData.UTC parseUTC(final String timeStr, final DateFormat format) {
+    private static final Pattern ISO_TIME = Pattern.compile(
+            "(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}:\\d{2})(?:\\.(\\d+))?\\s*(Z|[+-]\\d{2}:?\\d{2})?");
+
+    /** @return true if the value can be stored in an attribute of the given data type without truncation */
+    static boolean fitsType(final int dataType, final long value) {
+        switch (dataType) {
+            case ProductData.TYPE_INT8:
+                return value >= Byte.MIN_VALUE && value <= Byte.MAX_VALUE;
+            case ProductData.TYPE_UINT8:
+                return value >= 0 && value <= 0xFF;
+            case ProductData.TYPE_INT16:
+                return value >= Short.MIN_VALUE && value <= Short.MAX_VALUE;
+            case ProductData.TYPE_UINT16:
+                return value >= 0 && value <= 0xFFFF;
+            case ProductData.TYPE_UINT32:
+                return value >= 0;
+            default:
+                return true;
+        }
+    }
+
+    /**
+     * Parses a time in the default UTC format ({@code dd-MMM-yyyy HH:mm:ss[.ffffff]}). More than six fraction digits
+     * are truncated to microseconds, non-digits inside the fraction are dropped (some ERS products write
+     * {@code .123-456}), and ISO-8601 ({@code yyyy-MM-ddTHH:mm:ss[.f][Z|+hh:mm]}) is accepted as well.
+     *
+     * @return the time, or a new "no metadata" time (logged) if the text cannot be parsed
+     */
+    public static ProductData.UTC parseUTC(final String timeStr) {
+        if (timeStr == null || timeStr.trim().isEmpty()) {
+            return noMetadataUTC();
+        }
+        final String text = timeStr.trim();
         try {
-            final int dotPos = timeStr.lastIndexOf('.');
-            if (dotPos > 0) {
-                final String newTimeStr = timeStr.substring(0, Math.min(dotPos + 7, timeStr.length()));
-                try {
-                    return ProductData.UTC.parse(newTimeStr, format);
-                } catch (Throwable e) {
-                    return ProductData.UTC.parse(newTimeStr, format);
+            return ProductData.UTC.parse(text);
+        } catch (ParseException | IllegalArgumentException e) {
+            // try the fixes below
+        }
+        final String normalized = normalizeFraction(text);
+        if (normalized != null) {
+            try {
+                return ProductData.UTC.parse(normalized);
+            } catch (ParseException | IllegalArgumentException e) {
+                // try ISO below
+            }
+        }
+        final ProductData.UTC iso = parseIsoUTC(text);
+        if (iso != null) {
+            return iso;
+        }
+        SystemUtils.LOG.warning("Unable to parse UTC time '" + timeStr + "'");
+        return noMetadataUTC();
+    }
+
+    /**
+     * Parses a time with the given format. The fraction of seconds is handled as in {@link #parseUTC(String)}, and
+     * ISO-8601 text (with 'Z' or an offset, which is applied) is accepted whatever the format.
+     *
+     * @return the time, or a new "no metadata" time (logged) if the text cannot be parsed
+     */
+    public static ProductData.UTC parseUTC(final String timeStr, final DateFormat format) {
+        if (timeStr == null || timeStr.trim().isEmpty()) {
+            return noMetadataUTC();
+        }
+        final String text = timeStr.trim();
+        final ProductData.UTC iso = parseIsoUTC(text);
+        if (iso != null) {
+            return iso;
+        }
+        final String normalized = normalizeFraction(text);
+        try {
+            return ProductData.UTC.parse(normalized != null ? normalized : text, format);
+        } catch (ParseException | IllegalArgumentException e) {
+            SystemUtils.LOG.warning("Unable to parse UTC time '" + timeStr + "': " + e.getMessage());
+            return noMetadataUTC();
+        }
+    }
+
+    /**
+     * @return the text with its fraction of seconds reduced to at most six digits (non-digits dropped), or null if
+     * there is no fraction or the fraction holds no digit
+     */
+    static String normalizeFraction(final String text) {
+        final int dotPos = text.lastIndexOf('.');
+        if (dotPos <= 0) {
+            return null;
+        }
+        final StringBuilder digits = new StringBuilder(6);
+        for (int i = dotPos + 1; i < text.length() && digits.length() < 6; i++) {
+            final char c = text.charAt(i);
+            if (Character.isDigit(c)) {
+                digits.append(c);
+            } else if (c != '-') {
+                break; // e.g. a time zone suffix: not part of the fraction
+            }
+        }
+        if (digits.length() == 0) {
+            return null;
+        }
+        return text.substring(0, dotPos + 1) + digits;
+    }
+
+    /**
+     * @return the UTC time of an ISO-8601 text (offset applied; no offset means UTC), or null if it is not ISO
+     */
+    static ProductData.UTC parseIsoUTC(final String text) {
+        final Matcher m = ISO_TIME.matcher(text);
+        if (!m.matches()) {
+            return null;
+        }
+        try {
+            final LocalDateTime local = LocalDateTime.parse(m.group(1) + 'T' + m.group(2));
+            final String zone = m.group(4);
+            final ZoneOffset offset = (zone == null || zone.equals("Z")) ? ZoneOffset.UTC
+                    : ZoneOffset.of(zone.length() == 5 ? zone.substring(0, 3) + ':' + zone.substring(3) : zone);
+            final Instant instant = local.toInstant(offset);
+            long micros = 0;
+            if (m.group(3) != null) {
+                String f = m.group(3);
+                f = f.length() > 6 ? f.substring(0, 6) : f;
+                micros = Long.parseLong(f);
+                for (int i = f.length(); i < 6; i++) {
+                    micros *= 10;
                 }
             }
-            return ProductData.UTC.parse(timeStr, format);
-        } catch (Throwable e) {
-            System.out.println("UTC parse error:"+ timeStr +":"+ e.toString());
-            return NO_METADATA_UTC;
+            return ProductData.UTC.create(Date.from(instant), micros);
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 
@@ -640,8 +770,8 @@ public final class AbstractMetadata {
         if (root == null) {
             return false;
         }
-        MetadataElement abstractedMetadata = root.getElement(AbstractMetadata.ABSTRACT_METADATA_ROOT);
-        return (abstractedMetadata != null);
+        return root.getElement(AbstractMetadata.ABSTRACT_METADATA_ROOT) != null
+                || root.getElement("Abstracted Metadata") != null; // legacy, as accepted by getAbstractedMetadata
     }
 
     /**
@@ -684,7 +814,10 @@ public final class AbstractMetadata {
         setAttribute(abstractedMetadata, last_line_time, product.getEndTime());
 
         if(product.getProductReader() != null && product.getProductReader().getReaderPlugIn() != null) {
-            setAttribute(abstractedMetadata, MISSION, product.getProductReader().getReaderPlugIn().getFormatNames()[0]);
+            final String[] formats = product.getProductReader().getReaderPlugIn().getFormatNames();
+            if (formats != null && formats.length > 0) {
+                setAttribute(abstractedMetadata, MISSION, formats[0]);
+            }
         }
     }
 
@@ -703,21 +836,40 @@ public final class AbstractMetadata {
         if (version.equals(METADATA_VERSION))
             return;
 
+        // patching is bookkeeping, not an edit: keep the product's modified flag as it was
+        final Product product = abstractedMetadata.getProduct();
+        final boolean wasModified = product != null && product.isModified();
+
         final MetadataElement tmpElem = new MetadataElement("tmp");
         final MetadataElement completeMetadata = addAbstractedMetadataHeader(tmpElem);
 
-        final MetadataAttribute[] attribs = completeMetadata.getAttributes();
-        for (MetadataAttribute at : attribs) {
+        for (MetadataAttribute at : completeMetadata.getAttributes()) {
             if (!abstractedMetadata.containsAttribute(at.getName())) {
+                completeMetadata.removeAttribute(at);
                 abstractedMetadata.addAttribute(at);
-                abstractedMetadata.getProduct().setModified(false);
             }
+        }
+        // the elements (orbit state vectors, SRGR and Doppler coefficients) too: their getters/setters need them
+        for (MetadataElement elem : completeMetadata.getElements()) {
+            if (!abstractedMetadata.containsElement(elem.getName())) {
+                completeMetadata.removeElement(elem);
+                abstractedMetadata.addElement(elem);
+            }
+        }
+        // record the patch, so it is done once and not on every call
+        abstractedMetadata.setAttributeString(abstracted_metadata_version, METADATA_VERSION);
+
+        if (product != null) {
+            product.setModified(wasModified);
         }
     }
 
     public static MetadataElement getSecondaryMetadata(final MetadataElement targetRoot) {
         MetadataElement targetSecondaryMetadataRoot = targetRoot.getElement(SECONDARY_METADATA_ROOT);
-        if (targetSecondaryMetadataRoot == null) {
+        if (targetSecondaryMetadataRoot != null) {
+            // a stack can carry the new root name with legacy Master_bands/Slave_bands attributes
+            renameLegacyMetadataAttributes(targetSecondaryMetadataRoot);
+        } else {
             // Check for legacy name from old products
             targetSecondaryMetadataRoot = targetRoot.getElement(LEGACY_SLAVE_METADATA_ROOT);
             if (targetSecondaryMetadataRoot != null) {
@@ -803,11 +955,12 @@ public final class AbstractMetadata {
         if (elemRoot == null) {
             return new OrbitStateVector[]{};
         }
-        final int numElems = elemRoot.getNumElements();
-        final OrbitStateVector[] orbitStateVectors = new OrbitStateVector[numElems];
-        for (int i = 0; i < numElems; i++) {
+        // take the elements as they are (their names may have gaps) and return them in time order
+        final MetadataElement[] subElems = elemRoot.getElements();
+        final OrbitStateVector[] orbitStateVectors = new OrbitStateVector[subElems.length];
+        for (int i = 0; i < subElems.length; i++) {
 
-            final MetadataElement subElemRoot = elemRoot.getElement(orbit_vector + (i + 1));
+            final MetadataElement subElemRoot = subElems[i];
             final OrbitStateVector vector = new OrbitStateVector(
                     subElemRoot.getAttributeUTC(orbit_vector_time),
                     subElemRoot.getAttributeDouble(orbit_vector_x_pos),
@@ -818,6 +971,7 @@ public final class AbstractMetadata {
                     subElemRoot.getAttributeDouble(orbit_vector_z_vel));
             orbitStateVectors[i] = vector;
         }
+        java.util.Arrays.sort(orbitStateVectors, (a, b) -> Double.compare(a.time.getMJD(), b.time.getMJD()));
         return orbitStateVectors;
     }
 
@@ -826,11 +980,11 @@ public final class AbstractMetadata {
      *
      * @param absRoot           Abstracted metadata root.
      * @param orbitStateVectors The orbit state vectors.
-     * @throws Exception if orbit state vector length is not correct
+     * @throws Exception declared for compatibility; not thrown
      */
     public static void setOrbitStateVectors(final MetadataElement absRoot, final OrbitStateVector[] orbitStateVectors) throws Exception {
 
-        final MetadataElement elemRoot = absRoot.getElement(orbit_state_vectors);
+        final MetadataElement elemRoot = getOrCreateElement(absRoot, orbit_state_vectors);
 
         //remove old
         final MetadataElement[] oldList = elemRoot.getElements();
@@ -871,7 +1025,7 @@ public final class AbstractMetadata {
                 final SRGRCoefficientList srgrList = new SRGRCoefficientList();
                 srgrList.time = listElem.getAttributeUTC(srgr_coef_time);
                 srgrList.timeMJD = srgrList.time.getMJD();
-                srgrList.ground_range_origin = listElem.getAttributeDouble(ground_range_origin);
+                srgrList.ground_range_origin = listElem.getAttributeDouble(ground_range_origin, 0.0);
 
                 final int numSubElems = listElem.getNumElements();
                 srgrList.coefficients = new double[numSubElems];
@@ -893,7 +1047,7 @@ public final class AbstractMetadata {
      */
     public static void setSRGRCoefficients(final MetadataElement absRoot, final SRGRCoefficientList[] srgrCoefList) {
 
-        final MetadataElement elemRoot = absRoot.getElement(srgr_coefficients);
+        final MetadataElement elemRoot = getOrCreateElement(absRoot, srgr_coefficients);
 
         //remove old
         final MetadataElement[] oldList = elemRoot.getElements();
@@ -933,6 +1087,9 @@ public final class AbstractMetadata {
     public static DopplerCentroidCoefficientList[] getDopplerCentroidCoefficients(final MetadataElement absRoot) {
 
         final MetadataElement elemRoot = absRoot.getElement(dop_coefficients);
+        if (elemRoot == null) {
+            return new DopplerCentroidCoefficientList[0];
+        }
         final MetadataElement[] dop_coef_listElem = elemRoot.getElements();
         final DopplerCentroidCoefficientList[] dopCoefficientList = new DopplerCentroidCoefficientList[dop_coef_listElem.length];
         int k = 0;
@@ -955,7 +1112,7 @@ public final class AbstractMetadata {
 
     public static void setDopplerCentroidCoefficients(final MetadataElement absRoot, final DopplerCentroidCoefficientList[] dopList) {
 
-        final MetadataElement elemRoot = absRoot.getElement(AbstractMetadata.dop_coefficients);
+        final MetadataElement elemRoot = getOrCreateElement(absRoot, AbstractMetadata.dop_coefficients);
 
         //remove old
         final MetadataElement[] oldList = elemRoot.getElements();
@@ -987,6 +1144,15 @@ public final class AbstractMetadata {
                 AbstractMetadata.setAttribute(coefElem, AbstractMetadata.dop_coef, coefValue);
             }
         }
+    }
+
+    private static MetadataElement getOrCreateElement(final MetadataElement parent, final String name) {
+        MetadataElement elem = parent.getElement(name);
+        if (elem == null) {
+            elem = new MetadataElement(name);
+            parent.addElement(elem);
+        }
+        return elem;
     }
 
     public static class SRGRCoefficientList {

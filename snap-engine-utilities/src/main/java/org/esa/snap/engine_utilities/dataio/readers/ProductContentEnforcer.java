@@ -84,8 +84,11 @@ public class ProductContentEnforcer {
         }
     }
 
+    /**
+     * @return a copy of the required patterns (an empty array if there are none)
+     */
     public Pattern[] getMinimalFilePatternList() {
-        return this.minimalFilePatternList;
+        return this.minimalFilePatternList == null ? new Pattern[0] : this.minimalFilePatternList.clone();
     }
 
     /**
@@ -96,69 +99,36 @@ public class ProductContentEnforcer {
      * @return  <code>true</code> if the product is consistent, <code>false</code> otherwise.
      */
     public boolean isConsistent(String[] fileNames) {
-        boolean retFlag = false;
-        if (fileNames != null) {
-            if (notAcceptedFilePatternList != null) {
-                for (Pattern pattern : notAcceptedFilePatternList) {
-                    if (Arrays.stream(fileNames).anyMatch(f -> pattern.matcher(f.toLowerCase()).matches()))
-                        return false;
-                    /*for (String fileName : fileNames) {
-                        if (pattern.matcher(fileName.toLowerCase()).matches())
-                            return false;
-                    }*/
-                }
-            }
-            if (minimalFilePatternList != null && minimalFilePatternList.length > 0) {
-                for (Pattern pattern : minimalFilePatternList) {
-                    /*for (String fileName : fileNames) {
-                        if ((retFlag = pattern.matcher(fileName.toLowerCase()).matches()))
-                            break;
-                    }*/
-                    retFlag = Arrays.stream(fileNames).anyMatch(f -> pattern.matcher(f.toLowerCase()).matches());
-                    if (!retFlag)
-                        break;
-                }
-            }
-        }
-        return retFlag;
+        return fileNames != null && isConsistent(Arrays.asList(fileNames));
     }
 
     /**
      * Checks if the given set of files (representing a product) is consistent with respect
-     * to the current instance rules.
+     * to the current instance rules: no file matches an exclusion pattern and every required pattern is matched by
+     * some file. The patterns are case-insensitive; names are matched as they are (they used to be lower-cased with
+     * the default locale first, which under a Turkish locale turned "I" into a dotless i that the patterns do not
+     * match).
      *
      * @param fileNames The files of the product to be checked.
      * @return  <code>true</code> if the product is consistent, <code>false</code> otherwise.
      */
     public boolean isConsistent(List<String> fileNames) {
-        boolean retFlag = false;
-        if (fileNames != null) {
-            if (notAcceptedFilePatternList != null) {
-                for (Pattern pattern : notAcceptedFilePatternList) {
-                    /*for (String fileName : fileNames) {
-                        if (pattern.matcher(fileName.toLowerCase()).matches())
-                            return false;
-                    }*/
-                    if (fileNames.stream().anyMatch(f -> pattern.matcher(f.toLowerCase()).matches()))
-                        return false;
-                }
-            }
-            if (minimalFilePatternList != null && minimalFilePatternList.length > 0) {
-                boolean global;
-                for (Pattern pattern : minimalFilePatternList) {
-                    /*for (String fileName : fileNames) {
-                        if ((retFlag = pattern.matcher(fileName.toLowerCase()).matches()))
-                            break;
-                    }
-                    global = retFlag;
-                    if (!global)
-                        break;*/
-                    retFlag = fileNames.stream().anyMatch(f -> pattern.matcher(f.toLowerCase()).matches());
-                    if (!retFlag)
-                        break;
-                }
+        if (fileNames == null) {
+            return false;
+        }
+        if (notAcceptedFilePatternList != null) {
+            for (Pattern pattern : notAcceptedFilePatternList) {
+                if (fileNames.stream().anyMatch(f -> pattern.matcher(f).matches()))
+                    return false;
             }
         }
-        return retFlag;
+        if (minimalFilePatternList == null || minimalFilePatternList.length == 0) {
+            return false;
+        }
+        for (Pattern pattern : minimalFilePatternList) {
+            if (fileNames.stream().noneMatch(f -> pattern.matcher(f).matches()))
+                return false;
+        }
+        return true;
     }
 }

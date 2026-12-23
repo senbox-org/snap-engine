@@ -168,4 +168,57 @@ public class TileGeoreferencingTest {
 
         assertNotNull(geoPos);
     }
+
+    private static void assertGeoEquals(final GeoPos expected, final GeoPos actual) {
+        assertEquals(expected.lat, actual.lat, 1e-9);
+        assertEquals(expected.lon, actual.lon, 1e-9);
+    }
+
+    @Test
+    public void testCachedAndUncachedAgreeAndRowsDoNotWrap() {
+        final Product product = TestUtils.createProduct("type", 40, 30);
+        final GeoCoding gc = product.getSceneGeoCoding();
+        final TileGeoreferencing tile = new TileGeoreferencing(product, 10, 5, 8, 6);
+        assertTrue(tile.isCached());
+
+        final GeoPos actual = new GeoPos();
+        // every pixel of the tile and a one-pixel ring around it
+        for (int y = 4; y <= 5 + 6; y++) {
+            for (int x = 9; x <= 10 + 8; x++) {
+                tile.getGeoPos(x, y, actual);
+                assertGeoEquals(gc.getGeoPos(new PixelPos(x + 0.5, y + 0.5), null), actual);
+            }
+        }
+        // x = x1 + width used to return the first pixel of the next row
+        tile.getGeoPos(10 + 8, 6, actual);
+        final GeoPos nextRowStart = new GeoPos();
+        tile.getGeoPos(10, 7, nextRowStart);
+        assertNotEquals(nextRowStart.lon, actual.lon, 1e-6);
+    }
+
+    @Test
+    public void testPixelPosIsAPixelIndex() {
+        final Product product = TestUtils.createProduct("type", 40, 30);
+        final GeoCoding gc = product.getSceneGeoCoding();
+        final TileGeoreferencing tile = new TileGeoreferencing(product, 10, 5, 8, 6);
+        final GeoPos actual = new GeoPos();
+        for (double[] p : new double[][]{{12, 7}, {12.9, 7.2}, {-0.5, 3}, {30.25, 20.75}}) {
+            tile.getGeoPos(new PixelPos(p[0], p[1]), actual);
+            final double cx = Math.floor(p[0]) + 0.5;
+            final double cy = Math.floor(p[1]) + 0.5;
+            assertGeoEquals(gc.getGeoPos(new PixelPos(cx, cy), null), actual);
+        }
+    }
+
+    @Test
+    public void testGetPixelPosDoesNotModifyTheGeoPos() {
+        Product product = mock(Product.class);
+        GeoCoding geoCoding = mock(GeoCoding.class);
+        when(product.getSceneGeoCoding()).thenReturn(geoCoding);
+        when(geoCoding.isCrossingMeridianAt180()).thenReturn(true);
+        final TileGeoreferencing tile = new TileGeoreferencing(product, 0, 0, 10, 10);
+        final GeoPos geo = new GeoPos(-45.0, -170.0);
+        tile.getPixelPos(geo, new PixelPos());
+        assertEquals(-170.0, geo.lon, 0);
+    }
 }

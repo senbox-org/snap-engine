@@ -111,7 +111,7 @@ public class VirtualZipPath extends AbstractVirtualPath {
                 if (Files.exists(entryPath)) {
                     // the entry exists into the zip archive
                     Path fileToReturn = copyFileOnLocalDiskIfNeeded(entryPath, zipEntryPath);
-                    return fileToReturn.toFile();
+                    return toLocalFile(fileToReturn);
                 }
             }
             throw new FileNotFoundException(getMissingZipEntryExceptionMessage(zipEntryPath));

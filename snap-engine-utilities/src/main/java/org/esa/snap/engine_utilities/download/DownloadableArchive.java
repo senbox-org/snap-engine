@@ -15,10 +15,17 @@
  */
 package org.esa.snap.engine_utilities.download;
 
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.engine_utilities.util.ZipUtils;
 
+import java.io.EOFException;
 import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.net.URL;
+import java.nio.file.NoSuchFileException;
+import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
 
 /**
  * Used for retrieving a single file from a remote server
@@ -32,12 +39,38 @@ public class DownloadableArchive extends DownloadableContentImpl {
         this.localFile = localFile;
     }
 
+    /**
+     * Extracts the archive next to it and deletes it, downloading it first if needed. A damaged archive (e.g. the HTML
+     * page of a proxy saved as .zip) is discarded; if it was already on disk, it is downloaded again once.
+     */
     public void getContentFiles() throws Exception {
-        final File archiveFile = (File)getContentFile();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            final File archiveFile = (File) getContentFile();
+            if (archiveFile == null || !archiveFile.isFile() || !ZipUtils.isZip(archiveFile)) {
+                return;
+            }
+            try {
+                checkHasEntries(archiveFile);
+                ZipUtils.unzip(archiveFile.toPath(), localFile.getParentFile().toPath(), true);
+                archiveFile.delete();
+                return;
+            } catch (ZipException | EOFException e) {
+                SystemUtils.LOG.warning("Damaged archive " + archiveFile + ": " + e.getMessage());
+                discardDamagedArchive(archiveFile);
+            } catch (FileNotFoundException | NoSuchFileException e) {
+                if (archiveFile.exists()) {
+                    throw e;    // e.g. locked
+                }
+                return;         // extracted and deleted by another thread or process in the meantime
+            }
+        }
+    }
 
-        if(archiveFile != null && ZipUtils.isValid(archiveFile)) {
-            ZipUtils.unzip(archiveFile.toPath(), localFile.getParentFile().toPath(), true);
-            archiveFile.delete();
+    private static void checkHasEntries(final File archiveFile) throws IOException {
+        try (ZipFile zip = new ZipFile(archiveFile)) {
+            if (zip.size() == 0) {
+                throw new ZipException("the archive is empty");
+            }
         }
     }
 

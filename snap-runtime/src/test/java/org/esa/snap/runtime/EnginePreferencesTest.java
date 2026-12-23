@@ -89,4 +89,20 @@ public class EnginePreferencesTest {
             System.clearProperty(KEY);
         }
     }
+
+    @Test(timeout = 10000)
+    public void testVariableCyclesTerminate() throws Exception {
+        EnginePreferences test = new EnginePreferences("cycles");
+        test.put("a", "${b}");
+        test.put("b", "${a}");
+        assertNotNull(test.get("a", null));      // used to loop forever
+
+        test.put("self", "x${self}");
+        assertEquals("x${self}", test.get("self", null));   // used to grow until out of memory
+
+        test.put("known", "K");
+        test.put("mixed", "${unknown.var.xyz}/${known}");
+        // the first unknown variable used to stop the resolution of the ones after it
+        assertEquals("${unknown.var.xyz}/K", test.get("mixed", null));
+    }
 }

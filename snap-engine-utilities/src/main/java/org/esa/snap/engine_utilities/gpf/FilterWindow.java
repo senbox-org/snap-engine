@@ -74,7 +74,15 @@ public class FilterWindow {
         return halfWindowSizeY;
     }
 
+    /**
+     * @param windowSizeStr one of the SIZE_* constants, or any "NxN" with a positive odd N
+     * @return the window size N
+     * @throws IllegalArgumentException for null or an unknown window size
+     */
     public static int parseWindowSize(final String windowSizeStr) {
+        if (windowSizeStr == null) {
+            throw new IllegalArgumentException("window size is null");
+        }
         switch (windowSizeStr) {
             case SIZE_3x3:
                 return 3;
@@ -95,7 +103,18 @@ public class FilterWindow {
             case SIZE_21x21:
                 return 21;
             default:
-                return 0;
+                final String[] parts = windowSizeStr.trim().toLowerCase(java.util.Locale.ROOT).split("x");
+                if (parts.length == 2 && parts[0].equals(parts[1])) {
+                    try {
+                        final int n = Integer.parseInt(parts[0]);
+                        if (n > 0 && n % 2 == 1) {
+                            return n;
+                        }
+                    } catch (NumberFormatException e) {
+                        // fall through
+                    }
+                }
+                throw new IllegalArgumentException("Unknown window size '" + windowSizeStr + "'; expected NxN with N odd");
         }
     }
 
@@ -111,27 +130,13 @@ public class FilterWindow {
     public Rectangle getSourceTileRectangle(final int x0, final int y0, final int w, final int h,
                                              final int sourceImageWidth, final int sourceImageHeight) {
 
-        int sx0 = x0, sy0 = y0;
-        int sw = w, sh = h;
+        // extend by half a window on every side, clipped to the image: near an edge, the source pixels that do exist
+        // are still included (an all-or-nothing margin left seams at tiles close to the image border)
+        final int sx0 = Math.max(x0 - halfWindowSizeX, 0);
+        final int sy0 = Math.max(y0 - halfWindowSizeY, 0);
+        final int sx1 = Math.min(x0 + w + halfWindowSizeX, sourceImageWidth);
+        final int sy1 = Math.min(y0 + h + halfWindowSizeY, sourceImageHeight);
 
-        if (x0 >= halfWindowSizeX) {
-            sx0 -= halfWindowSizeX;
-            sw += halfWindowSizeX;
-        }
-
-        if (y0 >= halfWindowSizeY) {
-            sy0 -= halfWindowSizeY;
-            sh += halfWindowSizeY;
-        }
-
-        if (x0 + w + halfWindowSizeX <= sourceImageWidth) {
-            sw += halfWindowSizeX;
-        }
-
-        if (y0 + h + halfWindowSizeY <= sourceImageHeight) {
-            sh += halfWindowSizeY;
-        }
-
-        return new Rectangle(sx0, sy0, sw, sh);
+        return new Rectangle(sx0, sy0, sx1 - sx0, sy1 - sy0);
     }
 }

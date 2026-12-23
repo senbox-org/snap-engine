@@ -25,6 +25,8 @@ import org.esa.snap.core.datamodel.TiePointGeoCoding;
 import org.esa.snap.core.datamodel.TiePointGrid;
 import org.esa.snap.core.util.SystemUtils;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * Handle getting the georefereing for the tile
  */
@@ -38,8 +40,10 @@ public final class TileGeoreferencing {
     static final boolean INTERPOLATE_CRS = Boolean.parseBoolean(
             System.getProperty("snap.engine.tileGeoreferencing.interpolate", "true"));
 
+    private static final AtomicBoolean interpolationFailureLogged = new AtomicBoolean();
+
     private final GeoCoding geocoding;
-    private final int width, size;
+    private final int width, height, size;
     private final int x1, y1;
 
     private boolean isCached;
@@ -58,6 +62,7 @@ public final class TileGeoreferencing {
         this.x1 = x1;
         this.y1 = y1;
         width = w;
+        height = h;
         size = w * h;
 
         try {
@@ -70,19 +75,17 @@ public final class TileGeoreferencing {
                 TiePointGeoCoding tiePointGeoCoding = (TiePointGeoCoding) geocoding;
                 final TiePointGrid latTPG = tiePointGeoCoding.getLatGrid();
                 final TiePointGrid lonTPG = tiePointGeoCoding.getLonGrid();
-                if (latTPG != null) {
+                if (latTPG != null && lonTPG != null) {
                     latPixels = new double[size];
                     latTPG.getPixels(x1, y1, w, h, latPixels, ProgressMonitor.NULL);
-                }
-
-                if (lonTPG != null) {
                     lonPixels = new double[size];
                     lonTPG.getPixels(x1, y1, w, h, lonPixels, ProgressMonitor.NULL);
+                    isCached = true;
                 }
-                isCached = true;
             }
         } catch (Exception e) {
-            SystemUtils.LOG.severe("TileGeoreferencing tiepoint error " + e.getMessage());
+            SystemUtils.LOG.severe("TileGeoreferencing: cannot cache geo-positions of tile (" + x1 + "," + y1 + ","
+                                           + w + "," + h + "), using the geocoding per pixel: " + e.getMessage());
             isCached = false;
         }
     }
@@ -94,7 +97,12 @@ public final class TileGeoreferencing {
                 CrsTileGeoPosInterpolator.computePixels(geocoding, x1, y1, w, h, latPixels, lonPixels);
                 return;
             } catch (RuntimeException e) {
-                SystemUtils.LOG.fine("TileGeoreferencing interpolation failed, using exact transform: " + e.getMessage());
+                if (interpolationFailureLogged.compareAndSet(false, true)) {
+                    SystemUtils.LOG.warning("TileGeoreferencing interpolation failed, using the exact transform"
+                                                    + " (reported once): " + e);
+                } else {
+                    SystemUtils.LOG.fine("TileGeoreferencing interpolation failed, using exact transform: " + e.getMessage());
+                }
             }
         }
         geocoding.getPixels(x1, y1, w, h, latPixels, lonPixels);
@@ -104,40 +112,41 @@ public final class TileGeoreferencing {
         return isCached;
     }
 
+    /**
+     * Geo-position of the centre of pixel (x, y), in image coordinates. Pixels outside the tile are computed with the
+     * geocoding.
+     */
     public void getGeoPos(final int x, final int y, final GeoPos geo) {
 
         if (isCached) {
             final int xx = x - x1;
             final int yy = y - y1;
-            if (xx >= 0 && yy >= 0) {
+            if (xx >= 0 && yy >= 0 && xx < width && yy < height) {
                 final int pos = yy * width + xx;
-                if (pos < size) {
-                    geo.setLocation(latPixels[pos], lonPixels[pos]);
-                    return;
-                }
-            }
-        }
-        geocoding.getGeoPos(new PixelPos(x + 0.5f, y + 0.5f), geo);
-    }
-
-    public void getGeoPos(final PixelPos pix, final GeoPos geo) {
-
-        if (isCached) {
-            final int xx = (int) pix.getX() - x1;
-            final int yy = (int) pix.getY() - y1;
-            final int pos = yy * width + xx;
-            if (xx >= 0 && yy >= 0 && pos < size) {
                 geo.setLocation(latPixels[pos], lonPixels[pos]);
                 return;
             }
         }
-        geocoding.getGeoPos(pix, geo);
+        geocoding.getGeoPos(new PixelPos(x + 0.5, y + 0.5), geo);
     }
 
+    /**
+     * Same as {@link #getGeoPos(int, int, GeoPos)} for the pixel holding {@code pix}: the position is taken as a pixel
+     * index (floor of x and y) and the geo-position of that pixel's centre is returned, inside and outside the tile.
+     */
+    public void getGeoPos(final PixelPos pix, final GeoPos geo) {
+        getGeoPos((int) Math.floor(pix.getX()), (int) Math.floor(pix.getY()), geo);
+    }
+
+    /**
+     * Pixel position of a geo-position. For geocodings crossing the 180th meridian a negative longitude is shifted
+     * by 360 degrees first; the caller's GeoPos is not modified.
+     */
     public void getPixelPos(final GeoPos geo, final PixelPos pix) {
         if (isCrossingMeridian && geo.lon < 0) {
-            geo.lon += 360;
+            geocoding.getPixelPos(new GeoPos(geo.lat, geo.lon + 360), pix);
+        } else {
+            geocoding.getPixelPos(geo, pix);
         }
-        geocoding.getPixelPos(geo, pix);
     }
 }

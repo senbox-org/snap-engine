@@ -70,7 +70,7 @@ public final class EarthGravitationalModel96 implements GeoidModel {
     private final float[][] egm = new float[NUM_LATS][NUM_LONS];
     private static volatile EarthGravitationalModel96 theInstance = null;
 
-    private static final String remoteHTTP = Settings.instance().get("DEM.egm96_HTTP", "http://step.esa.int/auxdata/dem/egm96/");
+    private static final String remoteHTTP = Settings.instance().get("DEM.egm96_HTTP", "https://step.esa.int/auxdata/dem/egm96/");
 
     public static EarthGravitationalModel96 instance() throws IOException {
         if (theInstance == null) {

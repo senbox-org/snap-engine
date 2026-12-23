@@ -68,4 +68,31 @@ public class TestAbstractMetadata {
         final AbstractMetadata absMeta = AbstractMetadata.getAbstractedMetadata(product);
         absMeta.setAttribute(AbstractMetadata.product_name, "name");
     }
+
+    /**
+     * A product made by the main (datamodel) AbstractMetadata class carries version 7.0; this API (6.0) used to
+     * patch it and then read and write a detached copy: reads gave ' ', writes were lost.
+     */
+    @Test
+    public void testReadsAndWritesGoToTheProductOfACurrentVersionProduct() {
+        final Product product = createTestProduct(10, 10);
+        final org.esa.snap.core.datamodel.MetadataElement root =
+                org.esa.snap.engine_utilities.datamodel.AbstractMetadata.getAbstractedMetadata(product);
+        root.setAttributeString(org.esa.snap.engine_utilities.datamodel.AbstractMetadata.PRODUCT, "REAL_NAME");
+        product.setModified(false);
+
+        final AbstractMetadata absMeta = AbstractMetadata.getAbstractedMetadata(product);
+        assertEquals("REAL_NAME", absMeta.getAttributeString(AbstractMetadata.product_name));
+        absMeta.setAttribute(AbstractMetadata.product_name, "WRITTEN");
+        assertEquals("WRITTEN", root.getAttributeString(org.esa.snap.engine_utilities.datamodel.AbstractMetadata.PRODUCT));
+    }
+
+    @Test
+    public void testPatchingKeepsTheModifiedFlag() {
+        final Product product = createTestProduct(10, 10);
+        org.esa.snap.engine_utilities.datamodel.AbstractMetadata.getAbstractedMetadata(product);
+        product.setModified(true);
+        AbstractMetadata.getAbstractedMetadata(product);
+        assertTrue(product.isModified());
+    }
 }

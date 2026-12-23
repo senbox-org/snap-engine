@@ -29,6 +29,7 @@ import org.esa.snap.core.datamodel.TiePointGeoCoding;
 import org.esa.snap.core.datamodel.TiePointGrid;
 import org.esa.snap.core.datamodel.VirtualBand;
 import org.esa.snap.core.gpf.OperatorException;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.ProductUtils;
 import org.esa.snap.core.util.math.MathUtils;
 import org.esa.snap.engine_utilities.datamodel.AbstractMetadata;
@@ -102,10 +103,19 @@ public final class OperatorUtils {
         return sourceProduct.getTiePointGrid(TPG_LONGITUDE);
     }
 
+    /**
+     * @return the polarisations of the product's bands; bands whose names hold several polarisations (e.g. a ratio
+     * band "Sigma0_VH_div_Sigma0_VV") are skipped
+     */
     public static String[] getPolarisations(final Product product) {
         final Set<String> polarisationSet = new HashSet<>();
         for(Band band : product.getBands()) {
-            String pol = OperatorUtils.getPolarizationFromBandName(band.getName());
+            final String pol;
+            try {
+                pol = OperatorUtils.getPolarizationFromBandName(band.getName());
+            } catch (OperatorException e) {
+                continue; // derived band combining polarisations
+            }
             if(pol != null) {
                 polarisationSet.add(pol);
             }
@@ -130,7 +140,7 @@ public final class OperatorUtils {
         // where the last one will return an exception because it appears to contain
         // multiple polarizations
         String pol = "";
-        final String bandNameLower = bandName.toLowerCase();
+        final String bandNameLower = bandName.toLowerCase(java.util.Locale.ROOT);
         if (bandNameLower.contains("_hh")) {
             pol += "hh";
         }
@@ -144,11 +154,11 @@ public final class OperatorUtils {
             pol += "vh";
         }
 
-        // compact pol
-        if (bandNameLower.contains("_rh")) {
+        // compact pol ("_rh"/"_rv" must not be the start of a longer word such as "_rvi")
+        if (containsToken(bandNameLower, "_rh")) {
             pol += "rh";
         }
-        if (bandNameLower.contains("_rv")) {
+        if (containsToken(bandNameLower, "_rv")) {
             pol += "rv";
         }
         if (bandNameLower.contains("_rch")) {
@@ -166,6 +176,19 @@ public final class OperatorUtils {
         return null;
     }
 
+    /** true if {@code token} occurs in {@code name} and is not directly followed by a letter */
+    private static boolean containsToken(final String name, final String token) {
+        int i = name.indexOf(token);
+        while (i >= 0) {
+            final int end = i + token.length();
+            if (end >= name.length() || !Character.isLetter(name.charAt(end))) {
+                return true;
+            }
+            i = name.indexOf(token, i + 1);
+        }
+        return false;
+    }
+
     /**
      * Get product polarizations for each band in the product.
      *
@@ -176,7 +199,7 @@ public final class OperatorUtils {
 
         final String[] mdsPolar = new String[4];
         for (int i = 0; i < mdsPolar.length; ++i) {
-            final String polarName = absRoot.getAttributeString(AbstractMetadata.polarTags[i], "").toLowerCase();
+            final String polarName = absRoot.getAttributeString(AbstractMetadata.polarTags[i], "").toLowerCase(java.util.Locale.ROOT);
             mdsPolar[i] = "";
             if (polarName.contains("hh") || polarName.contains("hv") || polarName.contains("vh") || polarName.contains("vv")) {
                 mdsPolar[i] = polarName;
@@ -367,8 +390,7 @@ public final class OperatorUtils {
      * @param sourceProduct   the input product
      * @param sourceBandNames the select band names
      * @param includeVirtualBands include virtual bands by default
-     * @return band list
-     * @throws OperatorException if source band not found
+     * @return the bands that exist; names that are not found are skipped and logged as a warning
      */
     public static Band[] getSourceBands(final Product sourceProduct, String[] sourceBandNames, final boolean includeVirtualBands) throws OperatorException {
 
@@ -387,6 +409,9 @@ public final class OperatorUtils {
             final Band sourceBand = sourceProduct.getBand(sourceBandName);
             if (sourceBand != null) {
                 sourceBandList.add(sourceBand);
+            } else {
+                SystemUtils.LOG.warning("Source band " + sourceBandName + " not found in " + sourceProduct.getName()
+                                                + "; it is skipped");
             }
         }
         return sourceBandList.toArray(new Band[sourceBandList.size()]);
@@ -429,7 +454,13 @@ public final class OperatorUtils {
             }
         }
 
-        System.out.println(message);
+        if (e instanceof Error) {
+            throw (Error) e;   // OutOfMemoryError etc. must not become a catchable OperatorException
+        }
+        if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+        }
+        SystemUtils.LOG.severe(opName + ": " + message);
         throw new OperatorException(message, e);
     }
 
@@ -515,24 +546,19 @@ public final class OperatorUtils {
         final Band[] sourceBands = getSourceBands(sourceProduct, sourceBandNames, false);
 
         final MetadataElement absRoot = AbstractMetadata.getAbstractedMetadata(sourceProduct);
-        final boolean isPolsar = absRoot.getAttributeInt(AbstractMetadata.polsarData, 0) == 1;
+        final boolean isPolsar = absRoot != null && absRoot.getAttributeInt(AbstractMetadata.polsarData, 0) == 1;
 
         String targetBandName;
         for (int i = 0; i < sourceBands.length; i++) {
 
             final Band srcBand = sourceBands[i];
-            String unit = srcBand.getUnit();
-            if (unit == null) {
-                unit = Unit.AMPLITUDE;  // assume amplitude
-            }
+            final String srcUnit = srcBand.getUnit();
+            final String unit = srcUnit == null ? "" : srcUnit;
 
             String targetUnit = "";
 
-            if (unit.contains(Unit.IMAGINARY) && outputIntensity && !isPolsar) {
+            if ((unit.contains(Unit.REAL) || unit.contains(Unit.IMAGINARY)) && outputIntensity && !isPolsar) {
 
-                throw new OperatorException("Real and imaginary bands should be selected in pairs");
-
-            } else if (unit.contains(Unit.REAL) && outputIntensity && !isPolsar) {
 
                 if (i == sourceBands.length - 1) {
                     throw new OperatorException("Real and imaginary bands should be selected in pairs");
@@ -542,17 +568,19 @@ public final class OperatorUtils {
                         (unit.equals(Unit.IMAGINARY) && nextUnit.equals(Unit.REAL)))) {
                     throw new OperatorException("Real and imaginary bands should be selected in pairs");
                 }
-                final String[] srcBandNames = new String[2];
-                srcBandNames[0] = srcBand.getName();
-                srcBandNames[1] = sourceBands[i + 1].getName();
-                targetBandName = "Intensity";
-                final String suff = getSuffixFromBandName(srcBandNames[0]);
-                if (suff != null) {
-                    targetBandName += '_' + suff;
+                // keep the order i, q whichever comes first
+                final Band realBand = unit.equals(Unit.REAL) ? srcBand : sourceBands[i + 1];
+                final Band imagBand = unit.equals(Unit.REAL) ? sourceBands[i + 1] : srcBand;
+                final String realSuffix = getSuffixFromBandName(realBand.getName());
+                final String imagSuffix = getSuffixFromBandName(imagBand.getName());
+                if (realSuffix != null && imagSuffix != null && !realSuffix.equals(imagSuffix)) {
+                    throw new OperatorException("Real and imaginary bands should be selected in pairs: "
+                                                        + realBand.getName() + " and " + imagBand.getName() + " do not match");
                 }
-                if (isPolsar) {
-                    final String pre = getPrefixFromBandName(srcBandNames[0]);
-                    targetBandName = "Intensity_" + pre;
+                final String[] srcBandNames = {realBand.getName(), imagBand.getName()};
+                targetBandName = "Intensity";
+                if (realSuffix != null) {
+                    targetBandName += '_' + realSuffix;
                 }
                 ++i;
                 if (targetProduct.getBand(targetBandName) == null) {
@@ -566,7 +594,7 @@ public final class OperatorUtils {
                 targetBandName = srcBand.getName();
                 if (targetProduct.getBand(targetBandName) == null) {
                     targetBandNameToSourceBandName.put(targetBandName, srcBandNames);
-                    targetUnit = unit;
+                    targetUnit = srcUnit == null ? Unit.AMPLITUDE : srcUnit;  // no unit: assumed amplitude, as before
                 }
             }
 
@@ -578,9 +606,12 @@ public final class OperatorUtils {
                 int dataType = srcBand.getDataType();
                 if (outputFloat)
                     dataType = ProductData.TYPE_FLOAT32;
-                if (outputIntensity && (dataType == ProductData.TYPE_INT8 || dataType == ProductData.TYPE_INT16))
+                // I*I + Q*Q of int16 data reaches 2 * 32768^2, beyond INT32: use float for intensities of integers
+                if (outputIntensity && Unit.INTENSITY.equals(targetUnit) && !ProductData.isFloatingPointType(dataType))
+                    dataType = ProductData.TYPE_FLOAT32;
+                else if (outputIntensity && (dataType == ProductData.TYPE_INT8 || dataType == ProductData.TYPE_INT16))
                     dataType = ProductData.TYPE_INT32;
-                if (outputIntensity && (dataType == ProductData.TYPE_UINT8 || dataType == ProductData.TYPE_UINT16))
+                else if (outputIntensity && (dataType == ProductData.TYPE_UINT8 || dataType == ProductData.TYPE_UINT16))
                     dataType = ProductData.TYPE_UINT32;
 
                 final Band targetBand = new Band(targetBandName, dataType, targetDim.width, targetDim.height);
@@ -607,7 +638,7 @@ public final class OperatorUtils {
     static Dimension getTargetDimensions(int srcProductWidth, int srcProductHeight,
                                                 int trgProductWidth, int trgProductHeight,
                                                 int srcBandWidth, int srcBandHeight) {
-        if (srcProductWidth == srcBandWidth) {
+        if (srcProductWidth == srcBandWidth && srcProductHeight == srcBandHeight) {
             return new Dimension(trgProductWidth, trgProductHeight);
         } else {
             double ratioW = srcProductWidth / (double) trgProductWidth;
@@ -629,12 +660,19 @@ public final class OperatorUtils {
     public static Rectangle[] getAllTileRectangles(final Product sourceProduct, final Dimension tileSize,
                                                    final int margin) {
 
-        if(tileSize.getHeight() > sourceProduct.getSceneRasterHeight() || tileSize.getWidth() > sourceProduct.getSceneRasterWidth()) {
-            return new Rectangle[] { new Rectangle(0,0, sourceProduct.getSceneRasterWidth(), sourceProduct.getSceneRasterHeight())};
+        final int width = sourceProduct.getSceneRasterWidth();
+        final int height = sourceProduct.getSceneRasterHeight();
+        // an image smaller than one tile is used whole, margins included (as always: statistics such as the
+        // polarimetric span min/max of small images and subsets depend on it)
+        if (tileSize.getHeight() > height || tileSize.getWidth() > width) {
+            return new Rectangle[]{new Rectangle(0, 0, width, height)};
         }
-
-        final int rasterHeight = sourceProduct.getSceneRasterHeight() - margin - margin;
-        final int rasterWidth = sourceProduct.getSceneRasterWidth() - margin - margin;
+        final int rasterHeight = height - margin - margin;
+        final int rasterWidth = width - margin - margin;
+        if (rasterWidth <= 0 || rasterHeight <= 0) {
+            // the margins cover the whole image: one tile with all of it (used to be an empty or negative boundary)
+            return new Rectangle[]{new Rectangle(0, 0, width, height)};
+        }
 
         final Rectangle boundary = new Rectangle(margin, margin, rasterWidth, rasterHeight);
 
@@ -660,10 +698,14 @@ public final class OperatorUtils {
 
     /**
      * Compute source image geodetic boundary (minimum/maximum latitude/longitude) from the its corner
-     * latitude/longitude.
+     * latitude/longitude. When a product crosses the antimeridian, or the products are closer to each other across it,
+     * the longitudes run on beyond 180 degrees, both the boundary and the corner longitudes stored per product (see
+     * {@link SourcePixelLocator} for the way back). A wide extent alone, such as that of a global product, is no
+     * crossing. Corners without a geo-position (NaN) are ignored.
      *
      * @param sourceProducts the list of input products
      * @param scnProp        the output scene properties
+     * @throws OperatorException if a product has no geocoding or no corner has a geo-position
      */
     public static void computeImageGeoBoundary(final Product[] sourceProducts, final SceneProperties scnProp) {
 
@@ -671,9 +713,15 @@ public final class OperatorUtils {
         scnProp.latMax = -90.0f;
         scnProp.lonMin = 180.0f;
         scnProp.lonMax = -180.0f;
+        scnProp.srcCornerLatitudeMap.clear();       // the object may have been used for other products
+        scnProp.srcCornerLongitudeMap.clear();
+        boolean anyCorner = false;
 
         for (final Product srcProd : sourceProducts) {
             final GeoCoding geoCoding = srcProd.getSceneGeoCoding();
+            if (geoCoding == null) {
+                throw new OperatorException("Product " + srcProd.getName() + " does not contain a geocoding");
+            }
             final GeoPos geoPosFirstNear = geoCoding.getGeoPos(new PixelPos(0, 0), null);
             final GeoPos geoPosFirstFar = geoCoding.getGeoPos(new PixelPos(srcProd.getSceneRasterWidth() - 1, 0), null);
             final GeoPos geoPosLastNear = geoCoding.getGeoPos(new PixelPos(0, srcProd.getSceneRasterHeight() - 1), null);
@@ -685,24 +733,135 @@ public final class OperatorUtils {
             scnProp.srcCornerLatitudeMap.put(srcProd, lats);
             scnProp.srcCornerLongitudeMap.put(srcProd, lons);
 
-            for (double lat : lats) {
-                if (lat < scnProp.latMin) {
-                    scnProp.latMin = lat;
+            for (int i = 0; i < 4; i++) {
+                if (Double.isNaN(lats[i]) || Double.isNaN(lons[i])) {
+                    continue;
                 }
-                if (lat > scnProp.latMax) {
-                    scnProp.latMax = lat;
+                scnProp.latMin = Math.min(scnProp.latMin, lats[i]);
+                scnProp.latMax = Math.max(scnProp.latMax, lats[i]);
+                scnProp.lonMin = Math.min(scnProp.lonMin, lons[i]);
+                scnProp.lonMax = Math.max(scnProp.lonMax, lons[i]);
+                anyCorner = true;
+            }
+        }
+
+        if (!anyCorner) {
+            throw new OperatorException("None of the product corners has a geo-position");
+        }
+
+        if (scnProp.lonMax - scnProp.lonMin > 90) {
+            // the corners of a product crossing the antimeridian, or of products on both sides of it, are far apart
+            unwrapLongitudes(scnProp);
+        }
+    }
+
+    /**
+     * Replaces the longitude bounds and the corner longitudes by the shortest range of longitudes that holds every
+     * product in one piece, if there is a shorter one or the present one tears a product apart.
+     */
+    private static void unwrapLongitudes(final SceneProperties scnProp) {
+        final Map<Product, double[]> continuous = new HashMap<>();
+        final List<double[]> ranges = new ArrayList<>();        // {west in -180..180, east}
+        boolean torn = false;
+        for (Map.Entry<Product, double[]> e : scnProp.srcCornerLongitudeMap.entrySet()) {
+            final double[] lons = continuousCornerLongitudes(e.getKey(), e.getValue());
+            double west = Double.POSITIVE_INFINITY;
+            double east = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < 4; i++) {
+                if (!Double.isNaN(lons[i])) {
+                    west = Math.min(west, lons[i]);
+                    east = Math.max(east, lons[i]);
+                    torn |= Math.abs(lons[i] - e.getValue()[i]) > 1;
                 }
             }
+            continuous.put(e.getKey(), lons);
+            if (west <= east) {
+                final double shift = -360 * Math.floor((west + 180) / 360);
+                ranges.add(new double[]{west + shift, east + shift});
+            }
+        }
 
-            for (double lon : lons) {
-                if (lon < scnProp.lonMin) {
-                    scnProp.lonMin = lon;
+        // the scene starts after the widest gap between the products
+        ranges.sort(Comparator.comparingDouble(r -> r[0]));
+        double covered = Double.NEGATIVE_INFINITY;
+        for (double[] range : ranges) {
+            covered = Math.max(covered, range[1] - 360);        // products reaching over the antimeridian
+        }
+        double start = -180;
+        double gap = 0;
+        for (double[] range : ranges) {
+            if (range[0] - covered > gap) {
+                gap = range[0] - covered;
+                start = range[0];
+            }
+            covered = Math.max(covered, range[1]);
+        }
+        if (!torn && 360 - gap > scnProp.lonMax - scnProp.lonMin - 1) {
+            return;
+        }
+        final boolean allAround = gap < 1;
+        if (allAround) {
+            start = -180;
+        }
+        scnProp.lonMin = start;
+        scnProp.lonMax = start + 360 - (allAround ? 0 : gap);
+        for (Map.Entry<Product, double[]> e : continuous.entrySet()) {
+            final double[] lons = e.getValue();
+            final double west = Arrays.stream(lons).filter(lon -> !Double.isNaN(lon)).min().orElse(Double.NaN);
+            final double shift = -360 * Math.floor((west - start) / 360 + 1e-9);
+            for (int i = 0; i < 4; i++) {
+                lons[i] += shift;
+            }
+            if (Arrays.stream(lons).anyMatch(lon -> lon > scnProp.lonMax + 1e-6)) {
+                // around the globe and beyond its end: at both ends of the scene
+                lons[0] = lons[2] = scnProp.lonMin;
+                lons[1] = lons[3] = scnProp.lonMax;
+            }
+            scnProp.srcCornerLongitudeMap.put(e.getKey(), lons);
+        }
+    }
+
+    /**
+     * The corner longitudes (first near, first far, last near, last far) of a product without the jump at the
+     * antimeridian, found by following the longitude along the image border. They start with the first valid corner
+     * and may lie outside -180..180. For a product around a pole there are none: the corners are returned as they are.
+     */
+    private static double[] continuousCornerLongitudes(final Product product, final double[] corners) {
+        final int steps = 16;       // per side: 22.5 degrees each for a global product
+        final GeoCoding geoCoding = product.getSceneGeoCoding();
+        final double right = product.getSceneRasterWidth() - 1;
+        final double bottom = product.getSceneRasterHeight() - 1;
+        final double[][] path = {{0, 0}, {right, 0}, {right, bottom}, {0, bottom}, {0, 0}};
+        final int[] cornerIndex = {0, 1, 3, 2};
+        final double[] result = {Double.NaN, Double.NaN, Double.NaN, Double.NaN};
+        final GeoPos geoPos = new GeoPos();
+        double first = Double.NaN;
+        double current = Double.NaN;
+        for (int side = 0; side < 4; side++) {
+            for (int i = 0; i < steps; i++) {
+                final double lon;
+                if (i == 0) {
+                    lon = corners[cornerIndex[side]];
+                } else {
+                    final double t = i / (double) steps;
+                    geoCoding.getGeoPos(new PixelPos(path[side][0] + t * (path[side + 1][0] - path[side][0]),
+                            path[side][1] + t * (path[side + 1][1] - path[side][1])), geoPos);
+                    lon = geoPos.isValid() ? geoPos.lon : Double.NaN;
                 }
-                if (lon > scnProp.lonMax) {
-                    scnProp.lonMax = lon;
+                if (Double.isNaN(lon)) {
+                    continue;
+                }
+                current = Double.isNaN(current) ? lon : lon - 360 * Math.rint((lon - current) / 360);
+                if (Double.isNaN(first)) {
+                    first = current;
+                }
+                if (i == 0) {
+                    result[cornerIndex[side]] = current;
                 }
             }
         }
+        final boolean aroundPole = Math.abs(first - current) > 180;     // did not come back to the first corner
+        return aroundPole ? corners.clone() : result;
     }
 
     public static void getSceneDimensions(final double minSpacing, final SceneProperties scnProp) {
@@ -725,20 +884,23 @@ public final class OperatorUtils {
 
         final int sceneWidth = product.getSceneRasterWidth();
         final int sceneHeight = product.getSceneRasterHeight();
-        final double delLon = (scnProp.lonMax - scnProp.lonMin) / (scnProp.sceneWidth - 1);
-        final double delLat = (scnProp.latMax - scnProp.latMin) / (scnProp.sceneHeight - 1);
+        // a one-pixel-wide (or -high) scene has no spacing in that direction: 0/0 made every tie point NaN
+        final double delLon = scnProp.sceneWidth > 1 ? (scnProp.lonMax - scnProp.lonMin) / (scnProp.sceneWidth - 1) : 0;
+        final double delLat = scnProp.sceneHeight > 1 ? (scnProp.latMax - scnProp.latMin) / (scnProp.sceneHeight - 1) : 0;
 
         final int gridWidth = 11;
         final int gridHeight = 11;
-        final int subSamplingX = (sceneWidth - 1) / (gridWidth - 1);
-        final int subSamplingY = (sceneHeight - 1) / (gridHeight - 1);
+        // whole-pixel spacing as before (keeps existing outputs), but at least one pixel: it was 0 for scenes
+        // narrower than 11 pixels, an invalid grid
+        final int subSamplingX = Math.max(1, (sceneWidth - 1) / (gridWidth - 1));
+        final int subSamplingY = Math.max(1, (sceneHeight - 1) / (gridHeight - 1));
         final float[] latTiePoints = new float[gridWidth*gridHeight];
         final float[] lonTiePoints = new float[gridWidth*gridHeight];
 
         for (int i = 0; i < gridHeight; ++i) {
             for (int j = 0; j < gridWidth; ++j) {
-                latTiePoints[i*gridHeight + j] = (float)(scnProp.latMax - i*subSamplingY*delLat);
-                lonTiePoints[i*gridHeight + j] = (float)(scnProp.lonMin + j*subSamplingX*delLon);
+                latTiePoints[i*gridWidth + j] = (float)(scnProp.latMax - i*subSamplingY*delLat);
+                lonTiePoints[i*gridWidth + j] = (float)(scnProp.lonMin + j*subSamplingX*delLon);
                 //System.out.print(lonTiePoints[i*gridHeight + j]);
                 //System.out.print(" ");
             }

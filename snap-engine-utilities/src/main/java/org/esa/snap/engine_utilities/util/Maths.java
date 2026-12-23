@@ -193,27 +193,16 @@ public final class Maths {
     }
 
     /**
-     * Precalculate weight for Lagrange polynomial based interpolation.
+     * Precalculate weight for Lagrange polynomial based interpolation. A desired position outside the positions is
+     * extrapolated with the same polynomial. (It used to replace the positions by their fractional parts, which gave
+     * NaN or meaningless weights, e.g. for whole-second orbit epochs.)
      *
-     * @param pos        Position array.
+     * @param pos        Position array (distinct values).
      * @param desiredPos Desired position.
      * @return The array of the weights.
      */
     public static double[] lagrangeWeight(final double pos[], final double desiredPos) {
-
-        final int length = pos.length;
-        if (desiredPos < pos[0] || desiredPos > pos[length - 1]) {
-            double time = desiredPos - (int) desiredPos;
-            final double[] timeArray = new double[length];
-            for (int i = 0; i < length; i++) {
-                timeArray[i] = pos[i] - (int) pos[i];
-            }
-
-            return computeWeight(timeArray, time);
-
-        } else {
-            return computeWeight(pos, desiredPos);
-        }
+        return computeWeight(pos, desiredPos);
     }
 
     private static double[] computeWeight(final double pos[], final double desiredPos) {
@@ -285,12 +274,15 @@ public final class Maths {
      * interpolating orbits, and it should be used with care in other applications, although it should work anywhere.
      * <p><b>Implementation details:</b> Adapted from 'getorb' package.
      *
-     * @param samples Sample value array.
-     * @param x       Desired position.
+     * @param samples Sample value array: exactly nine equidistant samples at positions 0..8.
+     * @param x       Desired position (outside [0, 8] the polynomial is extrapolated).
      * @return The interpolated sample value.
      * @author Petar Marinkovic, PPO.labs
      */
     public static double lagrangeEightOrderInterpolation(double[] samples, double x) {
+        if (samples.length != 9) {
+            throw new IllegalArgumentException("8th order Lagrange interpolation needs 9 samples, got " + samples.length);
+        }
 
         double out = 0.0d;
         final double[] denominators = {40320, -5040, 1440, -720, 576, -720, 1440, -5040, 40320};

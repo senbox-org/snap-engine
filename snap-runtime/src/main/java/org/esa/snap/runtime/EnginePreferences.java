@@ -280,28 +280,33 @@ public class EnginePreferences extends AbstractPreferences {
         return value != null ? resolveValue(value) : null;
     }
 
-    private String resolveValue(String value) {
-        boolean change;
-        int pos1 = 0;
-        do {
-            change = false;
-            pos1 = value.indexOf("${", pos1);
-            if (pos1 >= 0) {
-                int pos2 = value.indexOf("}", pos1 + 2);
-                if (pos2 != -1) {
-                    String varKey = value.substring(pos1 + 2, pos2);
-                    String varValue = getVariableValue(varKey);
-                    if (varValue != null) {
-                        String newValue = value.replace("${" + varKey + "}", varValue);
-                        change = !newValue.equals(value);
-                        value = newValue;
-                    }
-                }
-            } else {
-                break;
-            }
-        } while (change);
+    /** guards against cycles such as a=${b}, b=${a} or a=x${a}, which used to loop forever or until out of memory */
+    private static final int MAX_RESOLUTION_STEPS = 100;
 
+    private String resolveValue(String value) {
+        int pos = 0;
+        for (int step = 0; step < MAX_RESOLUTION_STEPS; step++) {
+            final int pos1 = value.indexOf("${", pos);
+            if (pos1 < 0) {
+                return value;
+            }
+            final int pos2 = value.indexOf("}", pos1 + 2);
+            if (pos2 < 0) {
+                return value;
+            }
+            final String varKey = value.substring(pos1 + 2, pos2);
+            final String varValue = getVariableValue(varKey);
+            if (varValue == null || varValue.contains("${" + varKey + "}")) {
+                // unknown or self-referencing: leave it and look at the variables after it
+                // (the first unknown variable used to stop all further resolution)
+                pos = pos2 + 1;
+                continue;
+            }
+            value = value.substring(0, pos1) + varValue + value.substring(pos2 + 1);
+            pos = pos1; // the inserted text may hold variables itself
+        }
+        java.util.logging.Logger.getLogger(EnginePreferences.class.getName())
+                .warning("Unresolvable variables (a cycle?) in preference value '" + value + "'");
         return value;
     }
 

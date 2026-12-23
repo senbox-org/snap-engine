@@ -16,6 +16,7 @@
 
 package org.esa.snap.core.gpf;
 
+import com.bc.ceres.annotation.STTM;
 import com.bc.ceres.core.ProgressMonitor;
 import org.esa.snap.GlobalTestConfig;
 import org.esa.snap.core.datamodel.Band;
@@ -400,5 +401,52 @@ public class GPFFacadeTest {
             Arrays.fill(targetTiles.get(getTargetProduct().getBand("B")).getDataBufferFloat(), 7f);
         }
 
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testSourceProductsKeepTheirOrder() {
+        final OperatorSpi spi = new OrderOp.Spi();
+        GPF.getDefaultInstance().getOperatorSpiRegistry().addOperatorSpi(spi);
+        try {
+            for (int n = 1; n <= 14; n++) {
+                final Product[] products = new Product[n];
+                final StringBuilder expected = new StringBuilder();
+                for (int i = 0; i < n; i++) {
+                    products[i] = new Product("p" + (i + 1), "t", 1, 1);
+                    expected.append(products[i].getName()).append(' ');
+                }
+                final Product target = GPF.createProduct("OrderOp", new HashMap<>(), products);
+                assertEquals(expected.toString(), target.getDescription());
+            }
+        } finally {
+            GPF.getDefaultInstance().getOperatorSpiRegistry().removeOperatorSpi(spi);
+        }
+    }
+
+    @OperatorMetadata(alias = "OrderOp")
+    public static class OrderOp extends Operator {
+
+        @SourceProducts
+        private Product[] sourceProducts;
+
+        @TargetProduct
+        private Product targetProduct;
+
+        @Override
+        public void initialize() throws OperatorException {
+            targetProduct = new Product("order", "t", 1, 1);
+            final StringBuilder names = new StringBuilder();
+            for (Product product : sourceProducts) {
+                names.append(product.getName()).append(' ');
+            }
+            targetProduct.setDescription(names.toString());
+        }
+
+        public static class Spi extends OperatorSpi {
+            public Spi() {
+                super(OrderOp.class);
+            }
+        }
     }
 }

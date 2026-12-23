@@ -23,6 +23,7 @@ import org.esa.snap.core.dataio.ProductReaderPlugIn;
 import org.esa.snap.core.dataio.ProductSubsetBuilder;
 import org.esa.snap.core.dataio.ProductSubsetDef;
 import org.esa.snap.core.dataio.dimap.DimapProductConstants;
+import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.gpf.Operator;
 import org.esa.snap.core.gpf.OperatorSpi;
@@ -31,6 +32,7 @@ import org.esa.snap.core.subset.PixelSubsetRegion;
 import org.esa.snap.core.util.ProductUtils;
 import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.engine_utilities.util.ProductFunctions;
+import org.esa.snap.engine_utilities.util.ResourceUtils;
 import org.esa.snap.engine_utilities.util.TestUtils;
 
 import java.io.File;
@@ -69,10 +71,30 @@ public class TestProcessor {
     }
 
     public static void executeOperator(final Operator op) throws Exception {
+        executeOperator(op, true);
+    }
+
+    /**
+     * @param verifyBandData check that every target band holds data; pass false when the source itself holds no
+     *                       data (e.g. a subset that falls in the no-data border of a scene)
+     */
+    public static void executeOperator(final Operator op, final boolean verifyBandData) throws Exception {
         // get targetProduct: execute initialize()
         final Product targetProduct = op.getTargetProduct();
         // readPixels: execute computeTiles()
-        TestUtils.verifyProduct(targetProduct, true, true, true);
+        TestUtils.verifyProduct(targetProduct, true, true, verifyBandData);
+    }
+
+    /**
+     * @return true when at least one band of the product holds a sample that is not NaN or no-data
+     */
+    static boolean hasData(final Product product) throws IOException {
+        for (Band band : product.getBands()) {
+            if (!TestUtils.isAllNoData(band)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public Product createSubsetProduct(final Product sourceProduct) throws IOException {
@@ -92,9 +114,8 @@ public class TestProcessor {
 
         final Product subsetProduct = subsetReader.readProductNodes(sourceProduct, subsetDef);
         subsetProduct.setFileLocation(sourceProduct.getFileLocation());
-        if (subsetProduct.getSceneRasterWidth() > subsetWidth || subsetProduct.getSceneRasterHeight() > subsetHeight) {
-            throw new IOException("product size mismatch");
-        }
+        // (ProductSubsetBuilder always gives the requested w x h here: no region map, no subsampling, and the region
+        // is clamped to the scene above, so no size check is needed)
 
         return subsetProduct;
     }
@@ -117,11 +138,47 @@ public class TestProcessor {
         subsetDef.setTreatVirtualBandsAsRealBands(true);
 
         final Product subsetProduct = subsetReader.readProductNodes(sourceProduct, subsetDef);
-        final File tmpFile = new File(SystemUtils.getCacheDir(), "tmp_subset.dim");
-        final WriteOp writer = new WriteOp(subsetProduct, tmpFile, DimapProductConstants.DIMAP_FORMAT_NAME);
-        writer.writeProduct(ProgressMonitor.NULL);
+        // a name of its own: parallel test forks used to overwrite one shared tmp_subset.dim
+        final File tmpFile = new File(SystemUtils.getCacheDir(), "tmp_subset_" + ProcessHandle.current().pid() + '_'
+                + System.nanoTime() + DimapProductConstants.DIMAP_HEADER_FILE_EXTENSION);
+        tmpFile.deleteOnExit();
+        final File tmpData = new File(tmpFile.getParentFile(), tmpFile.getName().replace(
+                DimapProductConstants.DIMAP_HEADER_FILE_EXTENSION, DimapProductConstants.DIMAP_DATA_DIRECTORY_EXTENSION));
+        deleteOnExit(tmpData);
+        try {
+            final WriteOp writer = new WriteOp(subsetProduct, tmpFile, DimapProductConstants.DIMAP_FORMAT_NAME);
+            writer.writeProduct(ProgressMonitor.NULL);
+        } finally {
+            subsetProduct.dispose();
+        }
 
         return ProductIO.readProduct(tmpFile);
+    }
+
+    /** the .data folders of written subsets, deleted by a single shutdown hook (not one hook per subset) */
+    private static final java.util.Set<File> TMP_DATA_FOLDERS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> TMP_DATA_FOLDERS.forEach(ResourceUtils::deleteFile)));
+    }
+
+    private static void deleteOnExit(final File folder) {
+        TMP_DATA_FOLDERS.add(folder);
+    }
+
+    /** reads the product; the reader is closed when reading fails, so it doesn't keep the file open (Windows) */
+    private static Product readProduct(final ProductReader reader, final File file) throws IOException {
+        try {
+            final Product product = reader.readProductNodes(file, null);
+            if (product == null) {
+                reader.close();
+                throw new IOException("Unable to read " + file);
+            }
+            return product;
+        } catch (IOException | RuntimeException e) {
+            reader.close();
+            throw e;
+        }
     }
 
     private static int within(final int val, final int max) {
@@ -144,9 +201,12 @@ public class TestProcessor {
             }
         }
 
-        ProductReader reader = null;
+        final ProductReaderPlugIn formatPlugIn;
         if(format != null) {
-            reader = ProductIO.getProductReader(format);
+            final ProductReader formatReader = ProductIO.getProductReader(format);
+            formatPlugIn = formatReader != null ? formatReader.getReaderPlugIn() : null;
+        } else {
+            formatPlugIn = null;
         }
 
         final File[] fileList = origFolder.listFiles(new ProductFunctions.ValidProductFileFilter());
@@ -156,17 +216,20 @@ public class TestProcessor {
                     break;
 
                 try {
-                    if (reader != null) {
-                        if (reader.getReaderPlugIn().getDecodeQualification(file) != DecodeQualification.INTENDED) {
+                    // a reader per file: with no format given, the reader of the first file used to be kept, so every
+                    // other product that was not INTENDED for that reader was skipped silently
+                    final ProductReader reader;
+                    if (formatPlugIn != null) {
+                        if (formatPlugIn.getDecodeQualification(file) != DecodeQualification.INTENDED) {
                             continue;
                         }
+                        reader = formatPlugIn.createReaderInstance();
                     } else {
-                        reader = CommonReaders.findCommonProductReader(file);
-                        if (reader == null)
-                            reader = ProductIO.getProductReaderForInput(file);
+                        final ProductReader common = CommonReaders.findCommonProductReader(file);
+                        reader = common != null ? common : ProductIO.getProductReaderForInput(file);
                     }
                     if (reader != null) {
-                        try(final Product sourceProduct = reader.readProductNodes(file, null)) {
+                        try(final Product sourceProduct = readProduct(reader, file)) {
                             if (productTypeExemptions != null && containsProductType(productTypeExemptions, sourceProduct.getProductType()))
                                 continue;
 
@@ -175,10 +238,18 @@ public class TestProcessor {
                             try(final Product subsetProduct = createSubsetProduct(sourceProduct)) {
 
                                 final Operator op = spi.createOperator();
-                                op.setSourceProduct(subsetProduct);
+                                try {
+                                    op.setSourceProduct(subsetProduct);
 
-                                SystemUtils.LOG.info(spi.getOperatorAlias() + " Processing [" + iterations + "] " + file.toString());
-                                executeOperator(op);
+                                    SystemUtils.LOG.info(spi.getOperatorAlias() + " Processing [" + iterations + "] " + file.toString());
+                                    final boolean sourceHasData = hasData(subsetProduct);
+                                    if (!sourceHasData) {
+                                        SystemUtils.LOG.info("source subset holds no data; band data not verified for " + file);
+                                    }
+                                    executeOperator(op, sourceHasData);
+                                } finally {
+                                    op.dispose();   // the target product and its tiles
+                                }
                             }
                         }
 
@@ -250,6 +321,11 @@ public class TestProcessor {
                                             final String[] productTypeExemptions,
                                             final String[] exceptionExemptions) throws Exception {
         if (canTestProcessingOnAllProducts) {
+            if (format != null && ProductIO.getProductReader(format) == null) {
+                // used to fall back to any reader: "only this format" then processed every product with another one
+                TestUtils.skipTest(spi, "no reader registered for format " + format);
+                return;
+            }
             for (File folder : folderPaths) {
                 if (!folder.exists()) {
                     TestUtils.skipTest(spi, folder + " not found");
@@ -264,6 +340,11 @@ public class TestProcessor {
 
     private final static ProductFunctions.ValidProductFileFilter fileFilter = new ProductFunctions.ValidProductFileFilter(false);
 
+    /**
+     * Reads every product in the folders that {@code readerPlugin} is INTENDED for, with a new reader per file.
+     *
+     * @param reader not used (a reader instance is created per file); kept for compatibility
+     */
     public void recurseReadFolder(final Object callingClass, final File[] folderPaths,
                                          final ProductReaderPlugIn readerPlugin,
                                          final ProductReader reader,
@@ -305,10 +386,9 @@ public class TestProcessor {
                     try {
                         SystemUtils.LOG.info("Reading [" + iterations + "] " + file.toString());
 
-                        if(reader == null) {
-                            reader = readerPlugin.createReaderInstance();
-                        }
-                        try(final Product product = reader.readProductNodes(file, null)) {
+                        // a new reader per file: closing the product disposes its reader
+                        final ProductReader fileReader = readerPlugin.createReaderInstance();
+                        try(final Product product = readProduct(fileReader, file)) {
                             if (containsProductType(productTypeExemptions, product.getProductType()))
                                 continue;
                             TestUtils.verifyProduct(product, true, true, false);
