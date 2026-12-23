@@ -298,4 +298,109 @@ public class TestOperatorUtils {
         assertEquals(20.0, pos.lon, 1e-4);
         assertEquals(11.0, pos.lat, 1e-4);
     }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testCornerLongitudesUseTheConventionOfTheBoundary() throws Exception {
+        final Product east = geographicProduct("east", 178.9);
+        final Product west = geographicProduct("west", -179.9);
+        final Product crossing = geographicProduct("crossing", 179.5);
+        final OperatorUtils.SceneProperties scn = new OperatorUtils.SceneProperties();
+        OperatorUtils.computeImageGeoBoundary(new Product[]{east, west, crossing}, scn);
+        // MosaicOp projects the corners into the scene: outside the boundary the product is silently left out
+        for (Product p : new Product[]{east, west, crossing}) {
+            for (double lon : scn.srcCornerLongitudeMap.get(p)) {
+                assertTrue(p.getName() + ' ' + lon, lon >= scn.lonMin && lon <= scn.lonMax);
+            }
+        }
+
+        final Product plain = geographicProduct("plain", -10);
+        final OperatorUtils.SceneProperties scn2 = new OperatorUtils.SceneProperties();
+        OperatorUtils.computeImageGeoBoundary(new Product[]{plain}, scn2);
+        assertEquals("unchanged away from the antimeridian", -10, scn2.srcCornerLongitudeMap.get(plain)[0], 0.11);
+    }
+
+    /** @return {lonMin, lonMax} of 1 degree high products given as west, width pairs */
+    private static double[] boundary(final double... westWidth) throws Exception {
+        final Product[] products = new Product[westWidth.length / 2];
+        for (int i = 0; i < products.length; i++) {
+            products[i] = new Product("p" + i, "t", 200, 10);
+            products[i].setSceneGeoCoding(new org.esa.snap.core.datamodel.CrsGeoCoding(
+                    org.geotools.referencing.crs.DefaultGeographicCRS.WGS84, 200, 10, westWidth[2 * i], 10.0,
+                    westWidth[2 * i + 1] / 200, 0.1));
+        }
+        final OperatorUtils.SceneProperties scn = new OperatorUtils.SceneProperties();
+        OperatorUtils.computeImageGeoBoundary(products, scn);
+        for (Product p : products) {
+            for (double lon : scn.srcCornerLongitudeMap.get(p)) {
+                assertTrue(p.getName() + ' ' + lon, lon >= scn.lonMin - 1e-9 && lon <= scn.lonMax + 1e-9);
+            }
+        }
+        return new double[]{scn.lonMin, scn.lonMax};
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testWideExtentIsNotACrossingOfTheAntimeridian() throws Exception {
+        final double tol = 2;   // the corners are those of the last pixel centres
+        assertArrayEquals("global", new double[]{-180, 180}, boundary(-180, 360), 2 * tol);
+        assertArrayEquals("global and regional", new double[]{-180, 180}, boundary(-180, 360, 10, 20), 2 * tol);
+        assertArrayEquals("one wide product", new double[]{-95, 95}, boundary(-95, 190), tol);
+        assertArrayEquals("scattered", new double[]{-80, 121}, boundary(-80, 1, 0, 1, 120, 1), tol);
+        final double[] halves = boundary(-180, 180, 0, 180);
+        assertEquals("two hemispheres", 360, halves[1] - halves[0], 2 * tol);
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testExtentAcrossTheAntimeridian() throws Exception {
+        final double tol = 2;
+        assertArrayEquals("both sides", new double[]{178, 182}, boundary(178, 1, -179, 1), tol);
+        assertArrayEquals("shorter over the antimeridian", new double[]{100, 261}, boundary(-100, 1, 100, 1), tol);
+        assertArrayEquals("one wide product crossing", new double[]{10, 200}, boundary(10, 190), tol);
+        // a product crossing the antimeridian and one crossing Greenwich: neither may be torn apart
+        final double[] both = boundary(179, 2, -5, 10);
+        assertEquals(186, both[1] - both[0], tol);
+        final double[] all = boundary(-180, 360, 179.5, 1);
+        assertEquals("global and crossing", 360, all[1] - all[0], 2 * tol);
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testWideProductWithWrappedLongitudes() {
+        // 10 .. 200 degrees, given as 10 .. 180, -180 .. -160: its corners alone look like 170 degrees the other way
+        final Product product = new Product("wide", "t", 191, 11);
+        final float[] lats = new float[20 * 2];
+        final float[] lons = new float[20 * 2];
+        for (int i = 0; i < 40; i++) {
+            final int lon = 10 + (i % 20) * 10;
+            lons[i] = lon > 180 ? lon - 360 : lon;
+            lats[i] = i < 20 ? 10 : 0;
+        }
+        final org.esa.snap.core.datamodel.TiePointGrid lat =
+                new org.esa.snap.core.datamodel.TiePointGrid("latitude", 20, 2, 0, 0, 10, 10, lats);
+        final org.esa.snap.core.datamodel.TiePointGrid lon =
+                new org.esa.snap.core.datamodel.TiePointGrid("longitude", 20, 2, 0, 0, 10, 10, lons,
+                        org.esa.snap.core.datamodel.TiePointGrid.DISCONT_AT_180);
+        product.addTiePointGrid(lat);
+        product.addTiePointGrid(lon);
+        product.setSceneGeoCoding(new org.esa.snap.core.datamodel.TiePointGeoCoding(lat, lon));
+        final OperatorUtils.SceneProperties scn = new OperatorUtils.SceneProperties();
+        OperatorUtils.computeImageGeoBoundary(new Product[]{product}, scn);
+        assertEquals(10, scn.lonMin, 1);
+        assertEquals(200, scn.lonMax, 1);
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testScenePropertiesCanBeUsedAgain() throws Exception {
+        // the mosaic dialog keeps one object while the user changes the selection
+        final OperatorUtils.SceneProperties scn = new OperatorUtils.SceneProperties();
+        OperatorUtils.computeImageGeoBoundary(new Product[]{geographicProduct("earlier", 10)}, scn);
+        OperatorUtils.computeImageGeoBoundary(new Product[]{geographicProduct("east", 178.9), geographicProduct("west", -179.9)}, scn);
+        assertEquals(178.9, scn.lonMin, 0.11);
+        assertEquals(180.9, scn.lonMax, 0.11);
+        assertEquals(2, scn.srcCornerLongitudeMap.size());
+        assertEquals(2, scn.srcCornerLatitudeMap.size());
+    }
 }

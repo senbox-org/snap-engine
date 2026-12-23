@@ -26,6 +26,7 @@ import org.esa.snap.core.util.io.FileUtils;
 import java.io.BufferedInputStream;
 import java.io.FileNotFoundException;
 import java.io.BufferedOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -40,7 +41,10 @@ import java.nio.file.StandardCopyOption;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
+import java.util.zip.CRC32;
+import java.util.zip.CheckedInputStream;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 
 /**
@@ -492,7 +496,9 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
             final ZipFile zipFile;
             try {
                 zipFile = new ZipFile(dataFile);
-            } catch (IOException e) {
+            } catch (ZipException e) {
+                // only a damaged archive is discarded; any other error (locked, too many open files, ...) says nothing
+                // about the archive: findFile logs it and tries again later
                 SystemUtils.LOG.warning("Unreadable archive " + dataFile + ": " + e.getMessage());
                 discardUnreadableArchive(dataFile);
                 return null;
@@ -518,8 +524,13 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
                 final File partFile = File.createTempFile("unz", ".part", cacheFolder);
                 boolean complete = false;
                 try {
-                    try (InputStream zipInputStream = zip.getInputStream(zipEntry)) {
+                    // ZipFile, unlike ZipInputStream, does not compare the checksum
+                    final CRC32 crc = new CRC32();
+                    try (InputStream zipInputStream = new CheckedInputStream(zip.getInputStream(zipEntry), crc)) {
                         Files.copy(zipInputStream, partFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    if (zipEntry.getCrc() != -1 && zipEntry.getCrc() != crc.getValue()) {
+                        throw new ZipException("wrong checksum");
                     }
                     moveIntoPlace(partFile, newFile);
                     complete = true;
@@ -529,24 +540,43 @@ public abstract class DownloadableContentImpl implements DownloadableContent {
                     }
                 }
                 return newFile;
-            } catch (IOException e) {
-                // e.g. a damaged entry
+            } catch (ZipException | EOFException e) {
+                // a damaged entry
                 SystemUtils.LOG.warning("Unable to extract " + baseName + " from " + dataFile + ": " + e.getMessage());
                 discardUnreadableArchive(dataFile);
                 return null;
+            } catch (IOException e) {
+                // e.g. the cache disk is full or not writable: the archive is good, keep it and don't download it again
+                throw new IOException("Unable to extract " + baseName + " from " + dataFile + " to " + cacheFolder + ": "
+                        + e.getMessage(), e);
             }
         }
         return dataFile;
     }
 
+    /**
+     * For content that is the archive itself: the archive turned out to be damaged. Discards it, so that
+     * {@link #getContentFile()} can download it again: at once if it was already on disk, after
+     * {@link #RETRY_DELAY_MS} if this instance has just downloaded it (the server would send the same again).
+     */
+    final synchronized void discardDamagedArchive(final File archive) {
+        contentFile = null;
+        lastFailedAttempt = downloadedArchive ? System.currentTimeMillis() : 0;
+        discardUnreadableArchive(archive);
+    }
+
     private void discardUnreadableArchive(final File archive) {
-        if (downloadedArchive) {
-            archive.delete();
-        } else {
-            final File corrupt = new File(archive.getPath() + ".corrupt");
-            if (archive.renameTo(corrupt)) {
+        try {
+            if (downloadedArchive) {
+                Files.deleteIfExists(archive.toPath());
+            } else {
+                final File corrupt = new File(archive.getPath() + ".corrupt");
+                // replaces an older *.corrupt: a failed rename would keep the damaged archive in use forever
+                Files.move(archive.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING);
                 SystemUtils.LOG.warning("Renamed unreadable " + archive + " to " + corrupt.getName());
             }
+        } catch (IOException e) {
+            SystemUtils.LOG.warning("Unable to discard the unreadable archive " + archive + ": " + e);
         }
     }
 }

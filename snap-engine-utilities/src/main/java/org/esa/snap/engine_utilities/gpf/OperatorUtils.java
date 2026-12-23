@@ -698,9 +698,10 @@ public final class OperatorUtils {
 
     /**
      * Compute source image geodetic boundary (minimum/maximum latitude/longitude) from the its corner
-     * latitude/longitude. As for a single product ({@link #computeImageGeoBoundary(Product)}), when the corners span
-     * 180 degrees or more of longitude the products are taken to cross the antimeridian and the longitudes are
-     * returned in 0..360. Corners without a geo-position (NaN) are ignored.
+     * latitude/longitude. When a product crosses the antimeridian, or the products are closer to each other across it,
+     * the longitudes run on beyond 180 degrees, both the boundary and the corner longitudes stored per product (see
+     * {@link SourcePixelLocator} for the way back). A wide extent alone, such as that of a global product, is no
+     * crossing. Corners without a geo-position (NaN) are ignored.
      *
      * @param sourceProducts the list of input products
      * @param scnProp        the output scene properties
@@ -712,7 +713,9 @@ public final class OperatorUtils {
         scnProp.latMax = -90.0f;
         scnProp.lonMin = 180.0f;
         scnProp.lonMax = -180.0f;
-        final List<Double> allLons = new ArrayList<>();
+        scnProp.srcCornerLatitudeMap.clear();       // the object may have been used for other products
+        scnProp.srcCornerLongitudeMap.clear();
+        boolean anyCorner = false;
 
         for (final Product srcProd : sourceProducts) {
             final GeoCoding geoCoding = srcProd.getSceneGeoCoding();
@@ -738,24 +741,127 @@ public final class OperatorUtils {
                 scnProp.latMax = Math.max(scnProp.latMax, lats[i]);
                 scnProp.lonMin = Math.min(scnProp.lonMin, lons[i]);
                 scnProp.lonMax = Math.max(scnProp.lonMax, lons[i]);
-                allLons.add(lons[i]);
+                anyCorner = true;
             }
         }
 
-        if (allLons.isEmpty()) {
+        if (!anyCorner) {
             throw new OperatorException("None of the product corners has a geo-position");
         }
 
-        if (scnProp.lonMax - scnProp.lonMin >= 180) {
-            // crossing the antimeridian: use 0..360
-            scnProp.lonMin = 360.0;
-            scnProp.lonMax = 0.0;
-            for (double lon : allLons) {
-                final double lon360 = lon < 0 ? lon + 360 : lon;
-                scnProp.lonMin = Math.min(scnProp.lonMin, lon360);
-                scnProp.lonMax = Math.max(scnProp.lonMax, lon360);
+        if (scnProp.lonMax - scnProp.lonMin > 90) {
+            // the corners of a product crossing the antimeridian, or of products on both sides of it, are far apart
+            unwrapLongitudes(scnProp);
+        }
+    }
+
+    /**
+     * Replaces the longitude bounds and the corner longitudes by the shortest range of longitudes that holds every
+     * product in one piece, if there is a shorter one or the present one tears a product apart.
+     */
+    private static void unwrapLongitudes(final SceneProperties scnProp) {
+        final Map<Product, double[]> continuous = new HashMap<>();
+        final List<double[]> ranges = new ArrayList<>();        // {west in -180..180, east}
+        boolean torn = false;
+        for (Map.Entry<Product, double[]> e : scnProp.srcCornerLongitudeMap.entrySet()) {
+            final double[] lons = continuousCornerLongitudes(e.getKey(), e.getValue());
+            double west = Double.POSITIVE_INFINITY;
+            double east = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < 4; i++) {
+                if (!Double.isNaN(lons[i])) {
+                    west = Math.min(west, lons[i]);
+                    east = Math.max(east, lons[i]);
+                    torn |= Math.abs(lons[i] - e.getValue()[i]) > 1;
+                }
+            }
+            continuous.put(e.getKey(), lons);
+            if (west <= east) {
+                final double shift = -360 * Math.floor((west + 180) / 360);
+                ranges.add(new double[]{west + shift, east + shift});
             }
         }
+
+        // the scene starts after the widest gap between the products
+        ranges.sort(Comparator.comparingDouble(r -> r[0]));
+        double covered = Double.NEGATIVE_INFINITY;
+        for (double[] range : ranges) {
+            covered = Math.max(covered, range[1] - 360);        // products reaching over the antimeridian
+        }
+        double start = -180;
+        double gap = 0;
+        for (double[] range : ranges) {
+            if (range[0] - covered > gap) {
+                gap = range[0] - covered;
+                start = range[0];
+            }
+            covered = Math.max(covered, range[1]);
+        }
+        if (!torn && 360 - gap > scnProp.lonMax - scnProp.lonMin - 1) {
+            return;
+        }
+        final boolean allAround = gap < 1;
+        if (allAround) {
+            start = -180;
+        }
+        scnProp.lonMin = start;
+        scnProp.lonMax = start + 360 - (allAround ? 0 : gap);
+        for (Map.Entry<Product, double[]> e : continuous.entrySet()) {
+            final double[] lons = e.getValue();
+            final double west = Arrays.stream(lons).filter(lon -> !Double.isNaN(lon)).min().orElse(Double.NaN);
+            final double shift = -360 * Math.floor((west - start) / 360 + 1e-9);
+            for (int i = 0; i < 4; i++) {
+                lons[i] += shift;
+            }
+            if (Arrays.stream(lons).anyMatch(lon -> lon > scnProp.lonMax + 1e-6)) {
+                // around the globe and beyond its end: at both ends of the scene
+                lons[0] = lons[2] = scnProp.lonMin;
+                lons[1] = lons[3] = scnProp.lonMax;
+            }
+            scnProp.srcCornerLongitudeMap.put(e.getKey(), lons);
+        }
+    }
+
+    /**
+     * The corner longitudes (first near, first far, last near, last far) of a product without the jump at the
+     * antimeridian, found by following the longitude along the image border. They start with the first valid corner
+     * and may lie outside -180..180. For a product around a pole there are none: the corners are returned as they are.
+     */
+    private static double[] continuousCornerLongitudes(final Product product, final double[] corners) {
+        final int steps = 16;       // per side: 22.5 degrees each for a global product
+        final GeoCoding geoCoding = product.getSceneGeoCoding();
+        final double right = product.getSceneRasterWidth() - 1;
+        final double bottom = product.getSceneRasterHeight() - 1;
+        final double[][] path = {{0, 0}, {right, 0}, {right, bottom}, {0, bottom}, {0, 0}};
+        final int[] cornerIndex = {0, 1, 3, 2};
+        final double[] result = {Double.NaN, Double.NaN, Double.NaN, Double.NaN};
+        final GeoPos geoPos = new GeoPos();
+        double first = Double.NaN;
+        double current = Double.NaN;
+        for (int side = 0; side < 4; side++) {
+            for (int i = 0; i < steps; i++) {
+                final double lon;
+                if (i == 0) {
+                    lon = corners[cornerIndex[side]];
+                } else {
+                    final double t = i / (double) steps;
+                    geoCoding.getGeoPos(new PixelPos(path[side][0] + t * (path[side + 1][0] - path[side][0]),
+                            path[side][1] + t * (path[side + 1][1] - path[side][1])), geoPos);
+                    lon = geoPos.isValid() ? geoPos.lon : Double.NaN;
+                }
+                if (Double.isNaN(lon)) {
+                    continue;
+                }
+                current = Double.isNaN(current) ? lon : lon - 360 * Math.rint((lon - current) / 360);
+                if (Double.isNaN(first)) {
+                    first = current;
+                }
+                if (i == 0) {
+                    result[cornerIndex[side]] = current;
+                }
+            }
+        }
+        final boolean aroundPole = Math.abs(first - current) > 180;     // did not come back to the first corner
+        return aroundPole ? corners.clone() : result;
     }
 
     public static void getSceneDimensions(final double minSpacing, final SceneProperties scnProp) {

@@ -1,5 +1,6 @@
 package org.esa.snap.engine_utilities.download;
 
+import com.bc.ceres.annotation.STTM;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
 import org.junit.Before;
@@ -352,5 +353,193 @@ public class DownloadableContentTest {
             assertTrue(e.getMessage(), e.getMessage().contains("Too many redirects"));
         }
         assertEquals("one request plus the allowed redirects", 6, loopRequests.get());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testDamagedArchiveOnDiskIsDownloadedAgain() throws Exception {
+        final File dir = contentFolder("orbits");
+        final File archive = new File(dir, "tile.zip");
+        Files.write(archive.toPath(), "<html>please log in</html>".getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(dir, "tile.zip.corrupt").toPath(), new byte[]{1});   // of an earlier time
+        tileStatus = 200;
+        new DownloadableArchive(archive, new URL(base + "/data/")).getContentFiles();
+        assertEquals(1, tileRequests.get());
+        assertEquals("TILE", new String(Files.readAllBytes(new File(dir, "tile.dat").toPath()), StandardCharsets.UTF_8));
+        assertFalse(archive.exists());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testDamagedDownloadedArchiveIsNotKept() throws Exception {
+        final File dir = contentFolder("orbits2");
+        final File archive = new File(dir, "tile.zip");
+        final byte[] good = tileZip;
+        tileStatus = 200;
+        tileZip = "<html>please log in</html>".getBytes(StandardCharsets.UTF_8);
+        final DownloadableArchive content = new DownloadableArchive(archive, new URL(base + "/data/"));
+        content.getContentFiles();
+        content.getContentFiles();
+        assertEquals("not again at once", 1, tileRequests.get());
+        assertFalse("it would block every later download", archive.exists());
+
+        tileZip = good;
+        new DownloadableArchive(archive, new URL(base + "/data/")).getContentFiles();
+        assertTrue(new File(dir, "tile.dat").isFile());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testLocalErrorKeepsTheGoodArchive() throws Exception {
+        final File dir = contentFolder("auxDiskFull");
+        final File local = new File(dir, "tile.dat");
+        final File archive = new File(dir, "tile.zip");
+        Files.write(archive.toPath(), tileZip);
+        tileStatus = 200;
+        // a file in place of the cache folder: nothing can be extracted
+        final File cache = DownloadableContentImpl.cacheFolderFor(local);
+        assertTrue(cache.getParentFile().isDirectory() || cache.getParentFile().mkdirs());
+        Files.write(cache.toPath(), new byte[]{1});
+        final Content content = new Content(local, new URL(base + "/data/"));
+        assertNull(content.getContentFile());
+        assertArrayEquals("the archive is good", tileZip, Files.readAllBytes(archive.toPath()));
+        assertFalse(new File(dir, "tile.zip.corrupt").exists());
+        assertEquals("and needs no download", 0, tileRequests.get());
+
+        Files.delete(cache.toPath());
+        content.forgetFailedAttempt();
+        assertNotNull(content.getContentFile());
+    }
+
+    /** a zip whose second entry has a wrong checksum */
+    private static byte[] damagedSecondEntry(final String first, final String second) throws IOException {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream out = new ZipOutputStream(bytes)) {
+            for (String name : new String[]{first, second}) {
+                final byte[] data = ("content of " + name).getBytes(StandardCharsets.UTF_8);
+                final java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                crc.update(data);
+                final ZipEntry entry = new ZipEntry(name);
+                entry.setMethod(ZipEntry.STORED);
+                entry.setSize(data.length);
+                entry.setCrc(crc.getValue());
+                out.putNextEntry(entry);
+                out.write(data);
+                out.closeEntry();
+            }
+        }
+        final byte[] zip = bytes.toByteArray();
+        zip[new String(zip, StandardCharsets.ISO_8859_1).indexOf("content of " + second)] = 'X';
+        return zip;
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testArchiveWithADamagedEntryLeavesNoPartOfItBehind() throws Exception {
+        final File dir = contentFolder("xca");
+        tileStatus = 200;
+        tileZip = damagedSecondEntry("XCA_2005", "XCA_2010");
+        final File archive = new File(dir, "tile.zip");
+        new DownloadableArchive(archive, new URL(base + "/data/")).getContentFiles();
+        assertFalse("the calibrators would use the older file", new File(dir, "XCA_2005").exists());
+        assertFalse(new File(dir, "XCA_2010").exists());
+        assertFalse("not kept: it would block later downloads", archive.exists());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testArchiveOnDiskWithADamagedEntryIsDownloadedAgain() throws Exception {
+        final File dir = contentFolder("xca2");
+        final File archive = new File(dir, "tile.zip");
+        Files.write(archive.toPath(), damagedSecondEntry("XCA_2005", "XCA_2010"));
+        tileStatus = 200;
+        new DownloadableArchive(archive, new URL(base + "/data/")).getContentFiles();
+        assertEquals(1, tileRequests.get());
+        assertTrue(new File(dir, "tile.dat").isFile());
+        assertFalse(new File(dir, "XCA_2005").exists());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testEmptyArchiveIsDiscarded() throws Exception {
+        final File dir = contentFolder("emptyZip");
+        final File archive = new File(dir, "tile.zip");
+        final ByteArrayOutputStream empty = new ByteArrayOutputStream();
+        new ZipOutputStream(empty).close();
+        Files.write(archive.toPath(), empty.toByteArray());
+        tileStatus = 200;
+        new DownloadableArchive(archive, new URL(base + "/data/")).getContentFiles();
+        assertEquals(1, tileRequests.get());
+        assertTrue(new File(dir, "tile.dat").isFile());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testLocalErrorKeepsTheArchiveOfAnArchiveContent() throws Exception {
+        final File dir = contentFolder("orbitsBlocked");
+        final File archive = new File(dir, "tile.zip");
+        Files.write(archive.toPath(), zip("sub/tile.dat", "TILE"));
+        Files.write(new File(dir, "sub").toPath(), new byte[]{1});   // a file in place of the folder
+        tileStatus = 200;
+        try {
+            new DownloadableArchive(archive, new URL(base + "/data/")).getContentFiles();
+            fail("nothing could be extracted");
+        } catch (IOException expected) {
+            assertFalse(expected instanceof java.util.zip.ZipException);
+        }
+        assertTrue("the archive is good", archive.isFile());
+        assertEquals(0, tileRequests.get());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testLockedArchiveIsKept() throws Exception {
+        final File dir = contentFolder("auxLocked");
+        final File archive = new File(dir, "tile.zip");
+        Files.write(archive.toPath(), tileZip);
+        tileStatus = 200;
+        final Content content = new Content(new File(dir, "tile.dat"), new URL(base + "/data/"));
+        // Windows: a mandatory lock on the bytes another process works on
+        try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(archive.toPath(),
+                java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE);
+             java.nio.channels.FileLock lock = channel.lock()) {
+            org.junit.Assume.assumeTrue("locks are mandatory on Windows only", File.separatorChar == '\\');
+            assertNull(content.getContentFile());
+        }
+        assertArrayEquals("a locked archive is not a damaged one", tileZip, Files.readAllBytes(archive.toPath()));
+        assertEquals(0, tileRequests.get());
+        content.forgetFailedAttempt();
+        assertNotNull(content.getContentFile());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testTileArchiveWithADamagedEntryIsDownloadedAgain() throws Exception {
+        final File dir = contentFolder("auxDamagedEntry");
+        final File archive = new File(dir, "tile.zip");
+        Files.write(archive.toPath(), damagedDeflate("tile.dat"));
+        tileStatus = 200;
+        final DownloadableFile file = new Content(new File(dir, "tile.dat"), new URL(base + "/data/")).getContentFile();
+        assertNotNull(file);
+        assertEquals("TILE", new String(Files.readAllBytes(new File(file.toString()).toPath()), StandardCharsets.UTF_8));
+        assertTrue("it was not downloaded by this instance: renamed", new File(dir, "tile.zip.corrupt").isFile());
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testTileArchiveWithAWrongChecksumIsDownloadedAgain() throws Exception {
+        final File dir = contentFolder("auxDamagedCrc");
+        Files.write(new File(dir, "tile.zip").toPath(), damagedSecondEntry("readme.txt", "tile.dat"));
+        tileStatus = 200;
+        final DownloadableFile file = new Content(new File(dir, "tile.dat"), new URL(base + "/data/")).getContentFile();
+        assertNotNull(file);
+        assertEquals("TILE", new String(Files.readAllBytes(new File(file.toString()).toPath()), StandardCharsets.UTF_8));
+    }
+
+    private static byte[] damagedDeflate(final String name) throws IOException {
+        final byte[] zip = zip(name, "0123456789".repeat(100));
+        final int data = new String(zip, StandardCharsets.ISO_8859_1).indexOf(name) + name.length();
+        java.util.Arrays.fill(zip, data, data + 6, (byte) 0xff);   // no valid deflate block
+        return zip;
     }
 }

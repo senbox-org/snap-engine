@@ -546,4 +546,116 @@ public class VirtualDirTgzTest {
         }
         Files.delete(tgz);   // the archive was closed (Windows would refuse otherwise)
     }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testNamesInvalidOnWindowsAreExtracted() throws Exception {
+        // e.g. EnMAP: the time stamps of the folder names hold ':'
+        final Path tar = createTar(tmp.getRoot().toPath().resolve("enmap.tar.gz"), true,
+                "P_2022-08-10T11:24:29/", null, "P_2022-08-10T11:24:29/meta.xml", "meta", "what?.txt", "q", "ok.txt", "ok");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            assertEquals("ok", read(dir.getFile("ok.txt")));
+            assertEquals("meta", read(dir.getFile("P_2022-08-10T11:24:29/meta.xml")));
+            assertEquals("q", read(dir.getFile("what?.txt")));
+            assertArrayEquals("the folder is found by its original name", new String[]{"meta.xml"}, dir.list("P_2022-08-10T11:24:29"));
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testInvalidCharactersDoNotBypassTheConfinement() throws Exception {
+        final Path root = tmp.newFolder("confined").toPath();
+        int i = 0;
+        for (String name : new String[]{"../a:b.txt", "x:y/../../../evil.txt", "/a:b.txt", "C:/a:b.txt"}) {
+            final Path tar = createTar(root.resolve("evil" + i++ + ".tar"), false, "ok.txt", "ok", name, "pwned");
+            try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+                dir.getFile("ok.txt");
+                fail(name + " must be rejected");
+            } catch (FileNotFoundException e) {
+                throw e;
+            } catch (IOException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("escapes") || e.getMessage().contains("absolute"));
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testCompressedV7TarIsReadAsTar() throws Exception {
+        final Path tar = createTar(tmp.getRoot().toPath().resolve("p.tar"), false, "P/meta.xml", "meta");
+        final byte[] bytes = Files.readAllBytes(tar);
+        // V7 has no "ustar" magic; the checksum is computed with its own field as blanks
+        Arrays.fill(bytes, 257, 265, (byte) 0);
+        Arrays.fill(bytes, 148, 156, (byte) ' ');
+        int sum = 0;
+        for (int i = 0; i < 512; i++) {
+            sum += bytes[i] & 0xff;
+        }
+        System.arraycopy(String.format("%06o\0 ", sum).getBytes(StandardCharsets.US_ASCII), 0, bytes, 148, 8);
+        for (String name : new String[]{"v7.tar.gz", "v7.tgz", "v7.gz"}) {
+            final Path gz = tmp.getRoot().toPath().resolve(name);
+            try (OutputStream out = new GzipCompressorOutputStream(Files.newOutputStream(gz))) {
+                out.write(bytes);
+            }
+            try (VirtualDirTgz dir = new VirtualDirTgz(gz)) {
+                assertArrayEquals(name, new String[]{"P/meta.xml"}, dir.listAll());
+                assertEquals("meta", read(dir.getFile("P/meta.xml")));
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testLargePlainGzipFileIsOneEntry() throws Exception {
+        // longer than a tar header: the checksum field of ordinary data is not a number
+        final String content = "<Earth_Explorer_File> some text\n".repeat(200);
+        final Path gz = tmp.getRoot().toPath().resolve("orbit.EOF.gz");
+        try (OutputStream out = new GzipCompressorOutputStream(Files.newOutputStream(gz))) {
+            out.write(content.getBytes(StandardCharsets.UTF_8));
+        }
+        try (VirtualDirTgz dir = new VirtualDirTgz(gz)) {
+            assertArrayEquals(new String[]{"orbit.EOF"}, dir.listAll());
+            assertEquals(content, read(dir.getFile("orbit.EOF")));
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testTarNamedArchiveIsNeverPresentedAsOneFile() throws Exception {
+        for (String name : new String[]{"notar.tgz", "notar.tar.gz"}) {
+            final Path gz = tmp.getRoot().toPath().resolve(name);
+            try (OutputStream out = new GzipCompressorOutputStream(Files.newOutputStream(gz))) {
+                out.write("no tar".getBytes(StandardCharsets.UTF_8));
+            }
+            try (VirtualDirTgz dir = new VirtualDirTgz(gz)) {
+                assertEquals(name, 0, dir.listAll().length);
+            }
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testNamesThatOnlyDifferInInvalidCharactersKeepTheirContent() throws Exception {
+        final String[] names = {"pp/aa:b.txt", "pp/aa_b.txt", "pp/aa?b.txt"};
+        final Path tar = createTar(tmp.getRoot().toPath().resolve("collide.tar"), false,
+                names[0], "first", names[1], "second", names[2], "third");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            assertEquals("first", read(dir.getFile(names[0])));
+            assertEquals("second", read(dir.getFile(names[1])));
+            assertEquals("third", read(dir.getFile(names[2])));
+            assertEquals(3, dir.list("pp").length);
+        }
+    }
+
+    @Test
+    @STTM("SNAP-4407")
+    public void testInvalidCharactersDoNotSplitAFolder() throws Exception {
+        final Path tar = createTar(tmp.getRoot().toPath().resolve("split.tar"), false,
+                "Product (1)/meta.xml", "meta", "Product (1)/img_11:24.tif", "img");
+        try (VirtualDirTgz dir = new VirtualDirTgz(tar)) {
+            assertEquals(2, dir.list("Product (1)").length);
+            assertEquals(dir.getFile("Product (1)/meta.xml").getParentFile(),
+                    dir.getFile("Product (1)/img_11:24.tif").getParentFile());
+        }
+    }
 }

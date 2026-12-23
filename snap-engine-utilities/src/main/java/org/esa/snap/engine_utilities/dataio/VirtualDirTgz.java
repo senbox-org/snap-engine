@@ -5,6 +5,7 @@ import com.bc.ceres.util.CleanUpState;
 import com.bc.ceres.util.CleanerRegistry;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.archivers.tar.TarUtils;
 import org.apache.commons.compress.compressors.CompressorException;
 import org.apache.commons.compress.compressors.CompressorStreamFactory;
 import org.apache.commons.lang3.ArrayUtils;
@@ -55,6 +56,8 @@ public class VirtualDirTgz extends VirtualDirEx {
 
     private static final int TRANSFER_BUFFER_SIZE = 1024 * 1024;
     private static final int TAR_HEADER_SIZE = 512;
+    /** on Windows: these characters, and blanks at the end of a name */
+    private static final Pattern INVALID_CHARACTERS = Pattern.compile("[<>:\"|?*\\x00-\\x1f]| (?= *(/|$))");
 
     private final Path archiveFile;
     private final VirtualDirTgzState state;
@@ -148,7 +151,7 @@ public class VirtualDirTgz extends VirtualDirEx {
         if (key.isEmpty()) {
             return extractDir;
         }
-        final File file = PathUtils.resolveWithin(extractDir.toPath(), key).toFile();
+        final File file = resolveEntry(extractDir.toPath(), key).toFile();
         if (!(file.isFile() || file.isDirectory())) {
             throw new FileNotFoundException("The path '" + childRelativePath + "' does not exist in the folder '" + extractDir.getAbsolutePath() + "'.");
         }
@@ -296,6 +299,7 @@ public class VirtualDirTgz extends VirtualDirEx {
                 return;
             }
             final TarArchiveInputStream tarStream = reader.tar;
+            final Map<File, String> entryOfFile = new HashMap<>();
             TarArchiveEntry entry;
             while ((entry = tarStream.getNextEntry()) != null) {
                 final String entryName = normalizeEntryName(entry.getName());
@@ -312,7 +316,7 @@ public class VirtualDirTgz extends VirtualDirEx {
                     SystemUtils.LOG.fine("Skipping symbolic link " + entryName + " -> " + entry.getLinkName() + " in " + archiveFile);
                     continue;
                 }
-                final File targetFile = resolveTarget(base, entryName);
+                final File targetFile = uniqueTarget(resolveTarget(base, entryName), entryName, entryOfFile);
                 if (entry.isLink()) {
                     // hard link: copy the target, which must already have been extracted from this archive
                     final File linkTarget = locationMap.get(normalizeEntryName(entry.getLinkName()));
@@ -331,23 +335,42 @@ public class VirtualDirTgz extends VirtualDirEx {
     }
 
     private File resolveTarget(final Path base, final String entryName) throws IOException {
-        Path resolved;
-        try {
-            resolved = PathUtils.resolveWithin(base, entryName);
-        } catch (InvalidPathException e) {
-            // characters that are invalid on this file system: replace them, segment by segment
-            final StringBuilder valid = new StringBuilder();
-            for (String segment : entryName.split("/")) {
-                if (valid.length() > 0) {
-                    valid.append('/');
-                }
-                valid.append(StringUtils.createValidName(segment, new char[]{'.', '-'}, '_'));
-            }
-            resolved = PathUtils.resolveWithin(base, valid.toString());
-        }
+        final Path resolved = resolveEntry(base, entryName);
         final File parent = resolved.toFile().getParentFile();
         final File ensuredParent = ensureDirectory(parent, base.toFile());
         return new File(ensuredParent, resolved.getFileName().toString());
+    }
+
+    /**
+     * Different entries can come to the same file once invalid characters are replaced: the later one gets a number
+     * appended (it is found by its entry name). The same entry name again replaces the earlier content, as tar does.
+     */
+    private static File uniqueTarget(final File target, final String entryName, final Map<File, String> entryOfFile) {
+        File file = target;
+        String owner;
+        for (int i = 1; (owner = entryOfFile.putIfAbsent(file, entryName)) != null && !owner.equals(entryName); i++) {
+            file = new File(target.getParentFile(), target.getName() + '_' + i);
+        }
+        return file;
+    }
+
+    /**
+     * The path an entry is extracted to. Characters that are invalid on this file system (e.g. the ':' of a time
+     * stamp on Windows) are replaced by '_'; names that would leave {@code base} are still rejected.
+     */
+    private static Path resolveEntry(final Path base, final String entryName) throws IOException {
+        String name = entryName;
+        final boolean hasDrive = name.length() > 1 && name.charAt(1) == ':';   // rejected by resolveWithin
+        if (!hasDrive) {
+            try {
+                base.getFileSystem().getPath(name);
+            } catch (InvalidPathException e) {
+                // only what is invalid, so that a folder has the same name for all its entries; the separators stay:
+                // an absolute name stays absolute and is rejected
+                name = INVALID_CHARACTERS.matcher(name).replaceAll("_");
+            }
+        }
+        return PathUtils.resolveWithin(base, name);
     }
 
     private static void copy(final InputStream in, final Path target, final byte[] data, final ExtractionLimits limits)
@@ -441,13 +464,26 @@ public class VirtualDirTgz extends VirtualDirEx {
                 n += r;
             }
             raw.reset();
-            if (format != null && !TarArchiveInputStream.matches(header, n)) {
-                return new ArchiveReader(raw, singleFileName(archiveFile.getFileName().toString()));
+            final String archiveName = archiveFile.getFileName().toString();
+            if (format != null && !isTgz(archiveName) && !isTbz(archiveName) && !isTarHeader(header, n)) {
+                return new ArchiveReader(raw, singleFileName(archiveName));
             }
             return new ArchiveReader(raw, null);
         } catch (IOException | RuntimeException e) {
             file.close();   // the archive must not stay open (and locked on Windows)
             throw e;
+        }
+    }
+
+    /** also recognises the old V7 format, which has no "ustar" magic but the same header checksum */
+    private static boolean isTarHeader(final byte[] header, final int length) {
+        if (TarArchiveInputStream.matches(header, length)) {
+            return true;
+        }
+        try {
+            return length == TAR_HEADER_SIZE && TarUtils.verifyCheckSum(header);
+        } catch (IllegalArgumentException e) {
+            return false;   // no number in the checksum field: ordinary data
         }
     }
 
