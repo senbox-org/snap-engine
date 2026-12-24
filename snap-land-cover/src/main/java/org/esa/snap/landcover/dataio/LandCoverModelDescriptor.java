@@ -44,6 +44,16 @@ public interface LandCoverModelDescriptor {
     double getNoDataValue();
 
     /**
+     * Gets values of the land cover files that are not valid data, besides {@link #getNoDataValue()} and the files'
+     * own no-data value (e.g. a water code in a percentage map). The models return them as no-data.
+     *
+     * @return the values, possibly empty
+     */
+    default double[] getInvalidValues() {
+        return new double[0];
+    }
+
+    /**
      * Gets the unit value for this land cover map.
      *
      * @return the unit value, e.g. class or percent
@@ -110,10 +120,10 @@ public interface LandCoverModelDescriptor {
     boolean isInstalled();
 
     /**
-     * Asynchronously installs the files required to use the LandCover if not already done or in progress.
+     * Installs what is needed before the land cover can be used (metadata files); the data files themselves are
+     * downloaded when first needed.
      *
-     * @return true, if the DEM is already installed, is being installed or will be installed. False, if an error occurred
-     * or the user canceled the installation
+     * @return true, if the land cover is installed. False, if an error occurred
      */
     boolean installFiles();
 

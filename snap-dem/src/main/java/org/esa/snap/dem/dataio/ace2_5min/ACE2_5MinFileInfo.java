@@ -136,11 +136,16 @@ public class ACE2_5MinFileInfo {
         _easting = eastingNorthing[0];
         _northing = eastingNorthing[1];
 
-        _width = (int) Math.sqrt(fileSize * 0.25);
-        _height = _width;
-        //if (_width * _height * 2L != fileSize) {
-        ///    throw new IOException("Illegal file size: " + fileSize);
-        //}
+        if (fileSize <= 0) {
+            _width = 180;
+            _height = 180;
+        } else {
+            _width = (int) Math.sqrt(fileSize * 0.25);
+            _height = _width;
+            if ((long) _width * (long) _height * 4L != fileSize || _width <= 0) {
+                throw new IOException("Illegal ACE2 5min file size: " + fileSize);
+            }
+        }
 
         _pixelSizeX = 300.0F / (60.0F * 60.0F);  // 300 arcsecond product
         _pixelSizeY = _pixelSizeX;
@@ -150,7 +155,7 @@ public class ACE2_5MinFileInfo {
 
     static int[] parseEastingNorthing(final String fileName) throws ParseException {
         Guardian.assertNotNullOrEmpty("fileName", fileName);
-        final EastingNorthingParser parser = new EastingNorthingParser(fileName, "_5M.ACE2");
+        final EastingNorthingParser parser = new EastingNorthingParser(fileName, "(?i)_5M\\.ACE2");
         return parser.parse();
     }
 }

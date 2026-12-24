@@ -16,6 +16,7 @@
 package org.esa.snap.landcover.dataio;
 
 import org.esa.snap.core.datamodel.GeoPos;
+import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.dataop.resamp.Resampling;
 import org.esa.snap.core.dataop.resamp.ResamplingFactory;
 import org.esa.snap.core.gpf.OperatorException;
@@ -47,23 +48,41 @@ public class LandCoverFactory {
         return name.replace(LandCoverFactory.AUTO, "");
     }
 
+    /**
+     * Creates the model of a land cover. For a STAC land cover, call {@link LandCoverModel#setAOIGeoCoding} before
+     * reading from it.
+     */
     public static LandCoverModel createLandCoverModel(final String name, final String resamplingMethod) throws IOException {
 
         final LandCoverModelRegistry registry = LandCoverModelRegistry.getInstance();
-        final LandCoverModelDescriptor descriptor = registry.getDescriptor(name);
+        final LandCoverModelDescriptor descriptor = registry.getDescriptor(getProperName(name));
         if (descriptor == null) {
             throw new OperatorException("The land cover '" + name + "' is not supported.");
         }
 
-        Resampling resampling = ResamplingFactory.createResampling(resamplingMethod);
-        if(resampling == null) {
-            throw new OperatorException("Resampling method "+ resamplingMethod + " is invalid");
-        }
+        final Resampling resampling = createResampling(descriptor, resamplingMethod);
         final LandCoverModel landcover = descriptor.createLandCoverModel(resampling);
         if (landcover == null) {
             throw new OperatorException("The land cover '" + name + "' has not been installed.");
         }
         return landcover;
+    }
+
+    /**
+     * The resampling to use for a land cover: nearest neighbour for integer data, whose values are class codes that
+     * must not be interpolated, else the requested method (nearest neighbour if none is given).
+     *
+     * @throws OperatorException if the method is unknown
+     */
+    public static Resampling createResampling(final LandCoverModelDescriptor descriptor, final String resamplingMethod) {
+        if (resamplingMethod == null || resamplingMethod.isEmpty()) {
+            return Resampling.NEAREST_NEIGHBOUR;
+        }
+        final Resampling resampling = ResamplingFactory.createResampling(resamplingMethod);
+        if (resampling == null) {
+            throw new OperatorException("Resampling method " + resamplingMethod + " is invalid");
+        }
+        return descriptor.getDataType() < ProductData.TYPE_FLOAT32 ? Resampling.NEAREST_NEIGHBOUR : resampling;
     }
 
     /**
@@ -101,9 +120,10 @@ public class LandCoverFactory {
             for (int x = x0 - 1; x < maxX; x++) {
                 tileGeoRef.getGeoPos(x, y, geoPos);
 
-                alt = landcover.getLandCover(geoPos);
+                // outside the swath the position is invalid: no land cover there, not a read error
+                alt = geoPos.isValid() ? landcover.getLandCover(geoPos) : noDataValue;
 
-                if (!valid && alt != noDataValue) {
+                if (!valid && !Double.isNaN(alt) && alt != noDataValue) {
                     valid = true;
                 }
 

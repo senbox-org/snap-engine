@@ -8,6 +8,7 @@ import org.esa.snap.dem.dataio.copernicus.copernicus30m.Copernicus30mElevationMo
 import org.esa.snap.dem.dataio.copernicus.copernicus30m.Copernicus30mElevationModelDescriptor;
 import org.esa.snap.dem.dataio.copernicus.copernicus30m.Copernicus30mFile;
 import org.esa.snap.dem.dataio.copernicus.copernicus90m.Copernicus90mElevationModel;
+import org.esa.snap.dem.dataio.copernicus.copernicus90m.Copernicus90mElevationModelDescriptor;
 import org.esa.snap.dem.dataio.copernicus.copernicus90m.Copernicus90mFile;
 import org.junit.Assert;
 import org.junit.Rule;
@@ -39,7 +40,7 @@ public class TestElevationFile {
     public void test90mFile() throws IOException {
         File testFile = new File (tempFolder.newFolder("dem"), "Copernicus_DSM_COG_30_N55_00_W005_00_DEM.tif");
 
-        Copernicus90mElevationModel model = new Copernicus90mElevationModel(new Copernicus30mElevationModelDescriptor(), Resampling.BICUBIC_INTERPOLATION);
+        Copernicus90mElevationModel model = new Copernicus90mElevationModel(new Copernicus90mElevationModelDescriptor(), Resampling.BICUBIC_INTERPOLATION);
         Copernicus90mFile file = new Copernicus90mFile(model, testFile, (new GeoTiffProductReaderPlugIn()).createReaderInstance());
         Assert.assertNotNull(file);
         Assert.assertNotNull(file.getTile());
@@ -57,7 +58,7 @@ public class TestElevationFile {
 
     @Test
     public void test90mElevationModel() {
-        Copernicus90mElevationModel model = new Copernicus90mElevationModel(new Copernicus30mElevationModelDescriptor(), Resampling.BICUBIC_INTERPOLATION);
+        Copernicus90mElevationModel model = new Copernicus90mElevationModel(new Copernicus90mElevationModelDescriptor(), Resampling.BICUBIC_INTERPOLATION);
 
         Assert.assertEquals("Copernicus_DSM_COG_30_N03_00_W080_00_DEM.tif", model.createTileFilename(3.0, -80));
         Assert.assertEquals("Copernicus_DSM_COG_30_S03_00_E080_00_DEM.tif", model.createTileFilename(-3.0, 80));

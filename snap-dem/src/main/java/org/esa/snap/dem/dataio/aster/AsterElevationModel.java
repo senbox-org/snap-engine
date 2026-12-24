@@ -21,20 +21,29 @@ import org.esa.snap.core.datamodel.PixelPos;
 import org.esa.snap.core.dataop.dem.BaseElevationModel;
 import org.esa.snap.core.dataop.dem.ElevationFile;
 import org.esa.snap.core.dataop.resamp.Resampling;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.core.util.io.FileUnpacker;
 
 import java.io.File;
+import java.io.IOException;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.ZipFile;
 
 public final class AsterElevationModel extends BaseElevationModel {
 
     private static final ProductReaderPlugIn productReaderPlugIn = getReaderPlugIn("GeoTIFF");
+    private static final Object UNPACK_LOCK = new Object();
+
+    private final Map<File, String> damagedBundles = new ConcurrentHashMap<>();
 
     public AsterElevationModel(final AsterElevationModelDescriptor descriptor, final Resampling resamplingMethod) {
         super(descriptor, resamplingMethod);
 
         unpackTileBundles();
 
-        setMaxCacheSize(6);
+        setMaxCacheSize(12);
     }
 
     @Override
@@ -64,22 +73,47 @@ public final class AsterElevationModel extends BaseElevationModel {
         elevationFiles[x][NUM_Y_TILES - 1 - y] = new AsterFile(this, localFile, productReaderPlugIn.createReaderInstance());
     }
 
-    private void unpackTileBundles() {
+    /**
+     * @param tileId e.g. N45E015
+     * @throws IOException if the tile may be in a bundle that could not be unpacked: then it is not known to be missing
+     */
+    void checkNotInDamagedBundle(final String tileId) throws IOException {
+        for (Map.Entry<File, String> bundle : damagedBundles.entrySet()) {
+            if (mayContain(bundle.getKey(), tileId)) {
+                throw new IOException("Unable to unpack the ASTER bundle " + bundle.getKey() + ": " + bundle.getValue());
+            }
+        }
+    }
 
-        final File parentFolder = descriptor.getDemInstallDir();
-        final File[] files = parentFolder.listFiles();
-        if(files == null)
-            return;
-        try {
+    private static boolean mayContain(final File bundle, final String tileId) {
+        try (ZipFile zip = new ZipFile(bundle)) {
+            return zip.stream().anyMatch(entry -> entry.getName().contains(tileId));
+        } catch (IOException | RuntimeException e) {
+            return bundle.isFile();   // its contents are not even listed
+        }
+    }
+
+    private void unpackTileBundles() {
+        synchronized (UNPACK_LOCK) {
+            final File parentFolder = descriptor.getDemInstallDir();
+            final File[] files = parentFolder.listFiles();
+            if (files == null) {
+                return;
+            }
             for (File f : files) {
-                final String name = f.getName().toLowerCase();
+                final String name = f.getName().toLowerCase(Locale.ROOT);
                 if ((name.startsWith("download_") || name.startsWith("tiles_")) && name.endsWith(".zip")) {
-                    FileUnpacker.unpackZip(f, parentFolder, null);
-                    f.delete();
+                    try {
+                        FileUnpacker.unpackZip(f, parentFolder, null);
+                        if (!f.delete()) {
+                            SystemUtils.LOG.warning("Unable to delete unpacked ASTER bundle " + f);
+                        }
+                    } catch (Exception e) {
+                        SystemUtils.LOG.warning("Failed to unpack ASTER bundle " + f + ": " + e.getMessage());
+                        damagedBundles.put(f, String.valueOf(e.getMessage()));
+                    }
                 }
             }
-        } catch (Exception e) {
-            e.printStackTrace();
         }
     }
 

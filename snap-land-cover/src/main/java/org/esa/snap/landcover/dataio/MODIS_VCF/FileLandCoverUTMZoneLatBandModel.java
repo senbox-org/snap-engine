@@ -20,21 +20,28 @@ import org.esa.snap.core.datamodel.PixelPos;
 import org.esa.snap.core.dataop.resamp.Resampling;
 import org.esa.snap.landcover.dataio.FileLandCoverModel;
 import org.esa.snap.landcover.dataio.FileLandCoverTile;
+import org.esa.snap.landcover.dataio.FileLandCoverUTMModel;
 import org.esa.snap.landcover.dataio.LandCoverModelDescriptor;
-import uk.me.jstott.jcoord.LatLng;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+/**
+ * A land cover model with one file per pair of UTM latitude bands and pair of UTM zones, named like
+ * MOD44B_V5_TRE.2010.XW0102.tif.zip (bands X and W, zones 1 and 2). Only the file of the position is opened.
+ */
 public class FileLandCoverUTMZoneLatBandModel extends FileLandCoverModel {
 
-    // Map 'F' and 17 to "FE1718". 'F' is the lat band. 17 is the UTM zone.
-    private HashMap<Character, HashMap<Integer, String>> latLonZonesMap = new HashMap<>();
+    private static final Pattern TILE_ID_PATTERN = Pattern.compile("\\.([C-X])([C-X])(\\d{2})(\\d{2})\\.");
 
-    // Map "FE1718" to the tile
-    private Map<String, FileLandCoverTile> tileMap = new HashMap<>();
+    // Map 'F' and 17 to "FE1718". 'F' is the lat band. 17 is the UTM zone.
+    private final Map<Character, Map<Integer, String>> latLonZonesMap = new HashMap<>();
+    // Map "FE1718" to its file; filled by the constructor, read-only afterwards
+    private final Map<String, File> tileFileMap = new HashMap<>();
 
     public FileLandCoverUTMZoneLatBandModel(final LandCoverModelDescriptor descriptor, final File[] files,
                                             final Resampling resamplingMethod) throws IOException {
@@ -42,74 +49,60 @@ public class FileLandCoverUTMZoneLatBandModel extends FileLandCoverModel {
         buildLatBandAndLonZoneIDMaps();
     }
 
-    public synchronized double getLandCover(final GeoPos geoPos) throws Exception {
-        try {
-            final LatLng ll = new LatLng(geoPos.lat, geoPos.lon);
-            final char latBandID = getLatBand(ll.getLat());
-            final int lonZoneID = ll.toUTMRef().getLngZone();
-            final String tileID = getTileID(latBandID, lonZoneID);
-
-            if (tileID != null) {
-                FileLandCoverTile tile = tileMap.get(tileID);
-                if (tile == null) {
-                    tile = loadProduct(tileID);
-                }
-                if (tile != null && tile.getTileGeocoding() != null) {
-                    final PixelPos pix = tile.getTileGeocoding().getPixelPos(geoPos, null);
-                    if (!pix.isValid() || pix.x < 0 || pix.y < 0 || pix.x >= tile.getWidth() || pix.y >= tile.getHeight())
-                        return tile.getNoDataValue();
-
-                    resampling.computeIndex(pix.x, pix.y, tile.getWidth(), tile.getHeight(), resamplingIndex);
-
-                    final double value = resampling.resample(tile, resamplingIndex);
-                    if (Double.isNaN(value)) {
-                        return tile.getNoDataValue();
-                    }
-                    return value;
+    @Override
+    public double getLandCover(final GeoPos geoPos) throws Exception {
+        GeoPos pos = normalize(geoPos);
+        if (pos.lon == 180) {
+            pos = new GeoPos(pos.lat, -180);   // the files of zone 1 begin at -180
+        }
+        final char latBandID = getLatBand(pos.lat);
+        if (latBandID != ' ') {
+            final String tileID = getTileID(latBandID, getZone(pos.lon));
+            final File file = tileID == null ? null : tileFileMap.get(tileID);
+            final FileLandCoverTile tile = file == null ? null : getTile(file);
+            if (tile != null && tile.load()) {
+                final PixelPos pix = getThreadPixelPos();
+                if (tile.getPixelPos(pos, pix)) {
+                    return sample(tile, pix);
                 }
             }
-            return descriptor.getNoDataValue();
-        } catch (Exception e) {
-            throw new Exception("Problem reading : " + e.getMessage());
         }
+        checkNotDisposed();
+        return descriptor.getNoDataValue();
     }
 
-    private FileLandCoverTile loadProduct(final String tileID) throws Exception {
-        // If doing a linear search through fileList is slow, may be we can map "E" and "17" directly to the File.
-        for (File file : fileList) {
-            if (file.getName().contains(tileID)) {
-                final FileLandCoverTile tile = new FileLandCoverTile(this, file, productReaderPlugIn.createReaderInstance());
-                tileMap.put(tileID, tile);
-                tileList = tileMap.values().toArray(new FileLandCoverTile[0]);
-                return tile;
-            }
-        }
-        return null;
+    /** The zone by longitude alone: the files are plain boxes of 12 degrees, also where UTM widens zones (Svalbard). */
+    static int getZone(final double lon) {
+        return Double.isNaN(lon) ? 0 : Math.max(1, Math.min(60, (int) Math.floor((lon + 180) / 6) + 1));
     }
 
-    private String getTileID(final char latBandID, final int lonZoneID) {
-        final HashMap<Integer, String> map = latLonZonesMap.get(latBandID);
+    String getTileID(final char latBandID, final int lonZoneID) {
+        final Map<Integer, String> map = latLonZonesMap.get(latBandID);
         return (map == null) ? null : map.get(lonZoneID);
     }
 
-    private void buildLatBandAndLonZoneIDMaps() {
+    private void buildLatBandAndLonZoneIDMaps() throws IOException {
         for (File f : fileList) {
-            final String tileID = f.getName().substring(19, 25);
-            for (int i = 0; i < 2; i++) {
-                for (int j = 0; j < 4; j += 2) {
-                    final Character latBandID = tileID.charAt(i);
-                    final int zoneID = Integer.parseInt(tileID.substring(2 + j, 4 + j));
-                    HashMap<Integer, String> map = latLonZonesMap.computeIfAbsent(latBandID, k -> new HashMap<>());
-                    map.put(zoneID, tileID);
-                    //System.out.println("FileLandCoverUTMZoneLatBandModel.buildLatBandAndLonZoneIDMaps: added (" + latBandID + "," + zoneID + ") -> " + tileID);
+            final Matcher m = TILE_ID_PATTERN.matcher(f.getName());
+            if (!m.find()) {
+                throw new IOException("Unable to read the UTM bands and zones from land cover file " + f.getName());
+            }
+            final String tileID = m.group(1) + m.group(2) + m.group(3) + m.group(4);
+            tileFileMap.put(tileID, f);
+            for (int i = 1; i <= 2; i++) {
+                final char latBandID = m.group(i).charAt(0);
+                for (int j = 3; j <= 4; j++) {
+                    latLonZonesMap.computeIfAbsent(latBandID, k -> new HashMap<>())
+                            .put(Integer.parseInt(m.group(j)), tileID);
                 }
             }
         }
     }
 
-    private static char getLatBand(final double lat) {
+    /** @return the UTM latitude band letter (C..X, without I and O), or ' ' outside [-80, 84] */
+    static char getLatBand(final double lat) {
 
-        if (lat < -80d || lat > 84d) {
+        if (!(lat >= -80d && lat <= 84d)) {
             return ' ';
         } else if (lat >= 72d) {
             return 'X'; // [72, 84]
@@ -126,4 +119,5 @@ public class FileLandCoverUTMZoneLatBandModel extends FileLandCoverModel {
             return (char) (tmp + (int) ('P'));
         }
     }
+
 }

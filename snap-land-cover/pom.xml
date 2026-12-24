@@ -46,11 +46,6 @@
         </dependency>
 
         <dependency>
-            <groupId>uk.me.jstott</groupId>
-            <artifactId>jcoord</artifactId>
-        </dependency>
-
-        <dependency>
             <groupId>org.esa.snap</groupId>
             <artifactId>snap-geotiff</artifactId>
             <version>${snap.version}</version>

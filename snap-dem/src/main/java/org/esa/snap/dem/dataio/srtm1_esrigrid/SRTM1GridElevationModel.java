@@ -26,7 +26,16 @@ import java.io.File;
 
 public final class SRTM1GridElevationModel extends BaseElevationModel {
 
-    private static final ProductReaderPlugIn productReaderPlugIn = getReaderPlugIn("ARC_INFO_BIN_GRID");
+    private static volatile ProductReaderPlugIn productReaderPlugIn;
+
+    private static ProductReaderPlugIn getArcBinGridPlugIn() {
+        ProductReaderPlugIn plugIn = productReaderPlugIn;
+        if (plugIn == null) {
+            plugIn = getReaderPlugIn("ARC_INFO_BIN_GRID");
+            productReaderPlugIn = plugIn;
+        }
+        return plugIn;
+    }
 
     public SRTM1GridElevationModel(final SRTM1GridElevationModelDescriptor descriptor, final Resampling resamplingMethod) {
         super(descriptor, resamplingMethod);
@@ -60,7 +69,7 @@ public final class SRTM1GridElevationModel extends BaseElevationModel {
         final String folderName = createTileFilename(minLat, minLon);
         final File localFolder = new File(demInstallDir, folderName);
         final File localFile = new File(localFolder, "hdr.adf");
-        elevationFiles[x][NUM_Y_TILES - 1 - y] = new SRTM1GridFile(this, localFile, productReaderPlugIn.createReaderInstance());
+        elevationFiles[x][NUM_Y_TILES - 1 - y] = new SRTM1GridFile(this, localFile, getArcBinGridPlugIn().createReaderInstance());
     }
 
     private String createTileFilename(final int minLat, final int minLon) {

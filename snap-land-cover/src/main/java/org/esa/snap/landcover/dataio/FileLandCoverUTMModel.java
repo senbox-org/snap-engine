@@ -18,59 +18,88 @@ package org.esa.snap.landcover.dataio;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.PixelPos;
 import org.esa.snap.core.dataop.resamp.Resampling;
-import uk.me.jstott.jcoord.LatLng;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+/**
+ * A land cover model with one file per UTM zone, the zone given in the file name as "UTM&lt;zone&gt;"
+ * (e.g. LCV_UTM9_..., STB-EOS_2012_CI_UTM10_...). Only the file of the position's zone is opened.
+ */
 public class FileLandCoverUTMModel extends FileLandCoverModel {
 
-    private final Map<Integer, FileLandCoverTile> zoneTileMap = new HashMap<>();
+    private static final Pattern ZONE_PATTERN = Pattern.compile("UTM(\\d{1,2})(?!\\d)", Pattern.CASE_INSENSITIVE);
+
+    /** filled by the constructor, read-only afterwards */
+    private final Map<Integer, File> zoneFileMap = new HashMap<>();
 
     public FileLandCoverUTMModel(final LandCoverModelDescriptor descriptor, final File[] files,
                                  final Resampling resamplingMethod) throws IOException {
         super(descriptor, files, resamplingMethod);
-    }
-
-    public synchronized double getLandCover(final GeoPos geoPos) throws Exception {
-        try {
-            final LatLng ll = new LatLng(geoPos.lat, geoPos.lon);
-            final int zone = ll.toUTMRef().getLngZone();
-
-            FileLandCoverTile tile = zoneTileMap.get(zone);
-            if (tile == null) {
-                tile = loadProduct(zone);
+        for (File file : files) {
+            final int zone = getZoneOfFile(file.getName());
+            if (zone > 0) {
+                zoneFileMap.put(zone, file);
             }
-            if (tile != null && tile.getTileGeocoding() != null) {
-                final PixelPos pix = tile.getTileGeocoding().getPixelPos(geoPos, null);
-                if (!pix.isValid() || pix.x < 0 || pix.y < 0 || pix.x >= tile.getWidth() || pix.y >= tile.getHeight())
-                    return tile.getNoDataValue();
-
-                resampling.computeIndex(pix.x, pix.y, tile.getWidth(), tile.getHeight(), resamplingIndex);
-
-                final double value = resampling.resample(tile, resamplingIndex);
-                if (Double.isNaN(value)) {
-                    return tile.getNoDataValue();
-                }
-                return value;
-            }
-            return descriptor.getNoDataValue();
-        } catch (Exception e) {
-            throw new Exception("Problem reading : " + e.getMessage());
         }
     }
 
-    private FileLandCoverTile loadProduct(final int zone) throws Exception {
-        for (File file : fileList) {
-            if (file.getName().contains("UTM" + zone)) {
-                final FileLandCoverTile tile = new FileLandCoverTile(this, file, productReaderPlugIn.createReaderInstance());
-                zoneTileMap.put(zone, tile);
-                tileList = zoneTileMap.values().toArray(new FileLandCoverTile[0]);
-                return tile;
+    /** @return the UTM zone named in a file name, or 0 */
+    static int getZoneOfFile(final String fileName) {
+        final Matcher m = ZONE_PATTERN.matcher(fileName);
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
+    }
+
+    /**
+     * The UTM zone of a position, with the Norway and Svalbard exceptions.
+     *
+     * @return the zone 1..60, or 0 outside the UTM latitudes [-80, 84]
+     */
+    public static int getUTMZone(final double lat, final double lon) {
+        if (!(lat >= -80 && lat <= 84) || Double.isNaN(lon)) {
+            return 0;
+        }
+        double l = lon;
+        if (l >= 180) {
+            l -= 360;
+        } else if (l < -180) {
+            l += 360;
+        }
+        int zone = (int) Math.floor((l + 180) / 6) + 1;
+        zone = Math.max(1, Math.min(60, zone));
+        if (lat >= 56 && lat < 64 && l >= 3 && l < 12) {
+            zone = 32;
+        } else if (lat >= 72) {
+            if (l >= 0 && l < 9) {
+                zone = 31;
+            } else if (l >= 9 && l < 21) {
+                zone = 33;
+            } else if (l >= 21 && l < 33) {
+                zone = 35;
+            } else if (l >= 33 && l < 42) {
+                zone = 37;
             }
         }
-        return null;
+        return zone;
+    }
+
+    @Override
+    public double getLandCover(final GeoPos geoPos) throws Exception {
+        final GeoPos pos = normalize(geoPos);
+        final int zone = getUTMZone(pos.lat, pos.lon);
+        final File file = zoneFileMap.get(zone);
+        final FileLandCoverTile tile = file == null ? null : getTile(file);
+        if (tile != null && tile.load()) {
+            final PixelPos pix = getThreadPixelPos();
+            if (tile.getPixelPos(pos, pix)) {
+                return sample(tile, pix);
+            }
+        }
+        checkNotDisposed();
+        return descriptor.getNoDataValue();
     }
 }

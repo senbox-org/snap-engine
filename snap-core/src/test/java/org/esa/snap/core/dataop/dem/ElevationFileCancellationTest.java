@@ -35,7 +35,7 @@ public class ElevationFileCancellationTest {
             TestElevationFile elevationFile = new TestElevationFile(new File(temporaryFolder.getRoot(), "tile.dat"));
             ProgressMonitor progressMonitor = new CancelAfterChecksProgressMonitor(1);
 
-            assertThrows(IOException.class, () -> elevationFile.download(server.getBaseUrl(), progressMonitor));
+            assertThrows(CancellationException.class, () -> elevationFile.download(server.getBaseUrl(), progressMonitor));
 
             assertFalse(new File(temporaryFolder.getRoot(), "tile.zip").exists());
         }

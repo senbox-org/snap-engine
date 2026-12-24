@@ -15,6 +15,7 @@
  */
 package org.esa.snap.dem.dataio;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.dataio.ProductIOPlugInManager;
 import org.esa.snap.core.dataio.ProductReaderPlugIn;
 import org.junit.Test;
@@ -29,8 +30,11 @@ import static org.junit.Assert.*;
 public class TestReaderLoadedAsService {
 
     @Test
-    public void testACEReaderIsLoaded() {
+    @STTM("SNAP-4411")
+    public void testAllReadersAreLoaded() {
         checkReaderIsLoaded("ACE");
+        checkReaderIsLoaded("ACE2");
+        checkReaderIsLoaded("HGT");
     }
 
     private static void checkReaderIsLoaded(String name) {

@@ -1,32 +1,46 @@
 package org.esa.snap.dem.dataio.copernicus;
 
 import com.bc.ceres.core.ProgressMonitor;
+import org.esa.snap.core.dataop.dem.RemoteDemAccess;
 import org.esa.snap.core.dataop.downloadable.DownloadStatusManager;
 import eu.esa.snap.core.util.ProgressMonitorContext;
 
 import java.io.*;
+import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 
 public class CopernicusDownloader {
 
     private static final String DEFAULT_S3_PREFIX_30M = "https://copernicus-dem-30m.s3.eu-central-1.amazonaws.com";
     private static final String DEFAULT_S3_PREFIX_90M = "https://copernicus-dem-90m.s3.eu-central-1.amazonaws.com";
+    private static final int BUFFER_SIZE = 65536;
 
     private final File installDir;
     private final String s3Prefix30m;
     private final String s3Prefix90m;
-
+    private final BooleanSupplier closing;
 
     public CopernicusDownloader(File installDir) {
-        this(installDir, DEFAULT_S3_PREFIX_30M, DEFAULT_S3_PREFIX_90M);
+        this(installDir, () -> false);
+    }
+
+    /** @param closing true once a running download shall end */
+    public CopernicusDownloader(File installDir, BooleanSupplier closing) {
+        this(installDir, DEFAULT_S3_PREFIX_30M, DEFAULT_S3_PREFIX_90M, closing);
     }
 
     CopernicusDownloader(File installDir, String s3Prefix30m, String s3Prefix90m) {
+        this(installDir, s3Prefix30m, s3Prefix90m, () -> false);
+    }
+
+    CopernicusDownloader(File installDir, String s3Prefix30m, String s3Prefix90m, BooleanSupplier closing) {
+        this.closing = closing;
         this.installDir = installDir;
         this.s3Prefix30m = s3Prefix30m;
         this.s3Prefix90m = s3Prefix90m;
@@ -59,58 +73,101 @@ public class CopernicusDownloader {
     }
 
     public boolean downloadTiles(double lat, double lon, int resolution, ProgressMonitor progressMonitor) throws Exception {
-        String download_path;
-        String target_filename;
+        final String download_path;
+        final String target_filename;
 
-        final int latRounded = (int) lat;
-        final int lonRounded = (int) lon;
+        final int latRounded = (int) Math.floor(lat);
+        final int lonRounded = (int) Math.floor(lon);
 
         if (resolution == 30) {
             String name = createTileFilename(latRounded, lonRounded, "10");
             download_path = s3Prefix30m + "/" + name + "/" + name + ".tif";
             target_filename = name + ".tif";
-        } else {
+        } else if (resolution == 90) {
             String name = createTileFilename(latRounded, lonRounded, "30");
             download_path = s3Prefix90m + "/" + name + "/" + name + ".tif";
             target_filename = name + ".tif";
+        } else {
+            throw new IllegalArgumentException("Unsupported Copernicus DEM resolution: " + resolution);
         }
-        //System.out.println("Downloading " + download_path + " to fulfill search of area " + lat + ", " + lon + " at specified resolution " + resolution);
 
         DownloadStatusManager statusManager = DownloadStatusManager.getInstance();
         statusManager.setDownloading(true, target_filename);
 
         final String installDirAbsolutePath = installDir.getAbsolutePath();
+        final Path installDirPath = Paths.get(installDirAbsolutePath);
         final Path targetPath = Paths.get(installDirAbsolutePath, target_filename);
+        Path tempPath = null;
+        URLConnection urlConnection = null;
         try (ProgressMonitorContext.Scope ignored = ProgressMonitorContext.use(progressMonitor)) {
             ProgressMonitorContext.checkCanceled(progressMonitor);
-            final Path installDirPath = Paths.get(installDirAbsolutePath);
             if (Files.notExists(installDirPath)) {
                 Files.createDirectories(installDirPath);
             }
 
-            final URLConnection urlConnection = new URL(download_path).openConnection();
-            urlConnection.setConnectTimeout(30000);
-            urlConnection.setReadTimeout(60000);
-            try (BufferedInputStream is = new BufferedInputStream(urlConnection.getInputStream());
-                 FileOutputStream fileOutputStream = new FileOutputStream(targetPath.toFile())) {
-                byte[] dataBuffer = new byte[1024];
+            final URL url = new URL(download_path);
+            RemoteDemAccess.checkHostAvailable(url);
+            try {
+                urlConnection = url.openConnection();
+                urlConnection.setConnectTimeout(30000);
+                urlConnection.setReadTimeout(60000);
+                if (urlConnection instanceof HttpURLConnection) {
+                    final HttpURLConnection http = (HttpURLConnection) urlConnection;
+                    final int status = http.getResponseCode();
+                    if (status == HttpURLConnection.HTTP_NOT_FOUND) {
+                        RemoteDemAccess.reportSuccess(url); // the host answered
+                        throw new FileNotFoundException("Tile does not exist: " + download_path);
+                    }
+                    if (status < 200 || status >= 300) {
+                        throw new RemoteDemAccess.HttpStatusException(status, "HTTP " + status + " downloading " + download_path);
+                    }
+                }
+            } catch (FileNotFoundException e) {
+                throw e;
+            } catch (IOException e) {
+                RemoteDemAccess.reportFailure(url, e);
+                throw e;
+            }
+
+            final long expectedLength = urlConnection.getContentLengthLong();
+            tempPath = RemoteDemAccess.createPartFile(targetPath);
+            long totalRead = 0;
+            try (BufferedInputStream is = new BufferedInputStream(urlConnection.getInputStream(), BUFFER_SIZE);
+                 OutputStream os = new BufferedOutputStream(Files.newOutputStream(tempPath), BUFFER_SIZE)) {
+                byte[] dataBuffer = new byte[BUFFER_SIZE];
                 int bytesRead;
                 ProgressMonitorContext.checkCanceled(progressMonitor);
-                while ((bytesRead = is.read(dataBuffer, 0, 1024)) != -1) {
+                while ((bytesRead = is.read(dataBuffer, 0, dataBuffer.length)) != -1) {
                     ProgressMonitorContext.checkCanceled(progressMonitor);
-                    fileOutputStream.write(dataBuffer, 0, bytesRead);
+                    if (closing.getAsBoolean()) {
+                        throw new IOException("the DEM was closed during the download of " + download_path);
+                    }
+                    os.write(dataBuffer, 0, bytesRead);
+                    totalRead += bytesRead;
                 }
             }
+            if (expectedLength >= 0 && totalRead != expectedLength) {
+                throw new EOFException("Truncated download for " + download_path + ": expected "
+                                               + expectedLength + " bytes, got " + totalRead);
+            }
+            RemoteDemAccess.reportSuccess(url);
+            if (RemoteDemAccess.moveIntoPlace(tempPath, targetPath)) {
+                tempPath = null;
+            }
         } catch (CancellationException e) {
-            Files.deleteIfExists(targetPath);
             throw e;
-        } catch (Exception e) {
-            Files.deleteIfExists(targetPath);
-            throw new FileNotFoundException("Tile does not exist");
         } finally {
+            if (tempPath != null) {
+                try {
+                    Files.deleteIfExists(tempPath);
+                } catch (IOException ignored) {
+                }
+            }
+            if (urlConnection instanceof HttpURLConnection) {
+                ((HttpURLConnection) urlConnection).disconnect();
+            }
             statusManager.setDownloading(false, "");
         }
         return true;
     }
-
 }

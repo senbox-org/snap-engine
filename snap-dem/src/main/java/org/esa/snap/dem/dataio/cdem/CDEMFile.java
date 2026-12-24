@@ -40,11 +40,14 @@ public final class CDEMFile extends ElevationFile {
     }
 
     protected ElevationTile createTile(final Product product) throws IOException {
+        // Not put in the model's LRU cache: CDEM opens every sheet of a folder to find the one holding a point,
+        // so a scene over a few folders needs more sheets than the cache holds and would reload them per sample
         return new CDEMElevationTile(demModel, product);
     }
 
+    /** Only for a sheet that cannot be read: the model downloads the sheets of a folder, which has their names. */
     protected Boolean getRemoteFile() throws IOException {
-        return getRemoteHttpFile(remoteHTTP);
+        return getRemoteHttpFile(getRemoteHTTP() + localFile.getParentFile().getName() + '/');
     }
 
     public static String getRemoteHTTP() {

@@ -25,6 +25,7 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 @RunWith(LongTestRunner.class)
 public class AddElevationOpTest {
@@ -81,13 +82,10 @@ public class AddElevationOpTest {
         AddElevationOp op = new AddElevationOp();
         op.setSourceProduct(product);
         op.setParameter("demName", "");
-        op.setParameter("demResamplingMethod", "");
-        Product trgProduct = op.getTargetProduct();
-        assertNotNull(trgProduct);
 
-        Exception exception = assertThrows(OperatorException.class, () -> op.doExecute(ProgressMonitor.NULL));
-        System.out.println(exception.getMessage());
-        assertEquals("DEM name is not specified.", exception.getMessage());
+        // Parameters are now validated in initialize(), so the error surfaces from getTargetProduct()
+        Exception exception = assertThrows(OperatorException.class, op::getTargetProduct);
+        assertTrue(exception.getMessage(), exception.getMessage().contains("DEM name is not specified."));
     }
 
 

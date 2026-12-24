@@ -43,6 +43,7 @@ public class AAFCClayHRModelDescriptor extends AbstractLandCoverModelDescriptor 
         final Path moduleBasePath = ResourceInstaller.findModuleCodeBasePath(this.getClass());
         metadataSrcPath = moduleBasePath.resolve("org/esa/snap/landcover/auxdata/aafc/soil_landscapes_canada/");
         NO_DATA_VALUE = -9999d;
+        unit = "percent";
     }
 
     @Override

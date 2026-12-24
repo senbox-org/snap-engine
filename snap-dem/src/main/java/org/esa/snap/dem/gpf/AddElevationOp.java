@@ -21,6 +21,8 @@ import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
 import org.esa.snap.core.datamodel.VirtualBand;
 import org.esa.snap.core.dataop.dem.ElevationModel;
+import org.esa.snap.core.dataop.dem.ElevationModelDescriptor;
+import org.esa.snap.core.dataop.dem.ElevationModelRegistry;
 import org.esa.snap.core.dataop.resamp.ResamplingFactory;
 import org.esa.snap.core.gpf.Operator;
 import org.esa.snap.core.gpf.OperatorException;
@@ -77,12 +79,17 @@ public class AddElevationOp extends Operator {
     @Parameter(label = "DEM No Data Value", defaultValue = "0")
     private double externalDEMNoDataValue = 0;
 
+    @Parameter(label = "External DEM Apply EGM", defaultValue = "true")
+    private Boolean externalDEMApplyEGM = true;
+
     @Parameter(description = "The elevation band name.", defaultValue = "elevation", label = "Elevation Band Name")
     private String elevationBandName = "elevation";
 
-    private ElevationModel dem = null;
+    private volatile ElevationModel dem = null;
+    private volatile boolean disposed = false;
     private double demNoDataValue = 0; // no data value for DEM
     private Band elevationBand = null;
+    private Dimension chunkSize = null;
 
     public static final String externalDEMStr = "External DEM";
 
@@ -105,7 +112,42 @@ public class AddElevationOp extends Operator {
     public void initialize() throws OperatorException {
 
         try {
-            DEMFactory.validateDEM(demName, sourceProduct);
+            if (sourceProduct.getSceneGeoCoding() == null) {
+                throw new OperatorException("Source product has no geocoding.");
+            }
+            if (elevationBandName == null || elevationBandName.isEmpty()) {
+                throw new OperatorException("Elevation band name is not specified.");
+            }
+            if (demResamplingMethod == null || demResamplingMethod.isEmpty()) {
+                throw new OperatorException("DEM resampling method is not specified.");
+            }
+            if (!DEMFactory.DELAUNAY_INTERPOLATION.equals(demResamplingMethod)
+                    && ResamplingFactory.createResampling(demResamplingMethod) == null) {
+                throw new OperatorException("Resampling method " + demResamplingMethod + " is invalid");
+            }
+            if (DEMFactory.DELAUNAY_INTERPOLATION.equals(demResamplingMethod) && demName != null
+                    && demName.contains(externalDEMStr)) {
+                throw new OperatorException(demResamplingMethod + " is not supported for an external DEM");
+            }
+            if (externalDEMApplyEGM == null) {
+                externalDEMApplyEGM = true;
+            }
+            if (isExternalDEM()) {
+                if (externalDEMFile == null) {
+                    throw new OperatorException("External DEM file is not specified.");
+                }
+                demNoDataValue = externalDEMNoDataValue;
+            } else {
+                if (demName == null || demName.isEmpty()) {
+                    throw new OperatorException("DEM name is not specified.");
+                }
+                DEMFactory.validateDEM(demName, sourceProduct);
+                final ElevationModelDescriptor descriptor = resolveDescriptor(demName);
+                if (descriptor != null) {
+                    demNoDataValue = descriptor.getNoDataValue();
+                }
+            }
+            chunkSize = DEMFactory.getAddElevationTileSize(sourceProduct);
             createTargetProduct();
         } catch (Throwable e) {
             OperatorUtils.catchOperatorException(getId(), e);
@@ -125,6 +167,31 @@ public class AddElevationOp extends Operator {
         } finally {
             pm.done();
         }
+    }
+
+    @Override
+    public synchronized void dispose() {
+        disposed = true;
+        if (dem != null) {
+            dem.dispose();
+            dem = null;
+        }
+        super.dispose();
+    }
+
+    // As before this branch: the file is used only when "External DEM" is selected. A file left in the
+    // parameters (the desktop UI never removes it when the user switches back) must not override the chosen DEM.
+    private boolean isExternalDEM() {
+        return demName != null && demName.contains(externalDEMStr);
+    }
+
+    private static ElevationModelDescriptor resolveDescriptor(final String name) {
+        final ElevationModelRegistry registry = ElevationModelRegistry.getInstance();
+        ElevationModelDescriptor descriptor = registry.getDescriptor(name);
+        if (descriptor == null && name.contains(DEMFactory.AUTODEM)) {
+            descriptor = registry.getDescriptor(DEMFactory.getProperDEMName(name));
+        }
+        return descriptor;
     }
 
     /**
@@ -150,14 +217,16 @@ public class AddElevationOp extends Operator {
                 if (!targetProduct.containsBand((band.getName()))) {
                     final Band targetBand = ProductUtils.copyBand(band.getName(), sourceProduct, targetProduct, false);
                     targetBand.setSourceImage(band.getSourceImage());
-                    ProductUtils.copyImageGeometry(band,targetBand,true);
+                    ProductUtils.copyImageGeometry(band, targetBand, true);
                 }
             }
         }
 
         elevationBand = targetProduct.addBand(elevationBandName, ProductData.TYPE_FLOAT32);
         elevationBand.setUnit(Unit.METERS);
-        elevationBand.setDescription(demName);
+        elevationBand.setDescription(isExternalDEM() ? externalDEMFile.getPath() : demName);
+        elevationBand.setNoDataValue(demNoDataValue);
+        elevationBand.setNoDataValueUsed(true);
     }
 
     /**
@@ -172,21 +241,18 @@ public class AddElevationOp extends Operator {
     @Override
     public void computeTile(Band targetBand, Tile targetTile, ProgressMonitor pm) throws OperatorException {
         final Rectangle targetRectangle = targetTile.getRectangle();
-        final Dimension chunkSize = DEMFactory.getAddElevationTileSize(sourceProduct);
-        final int tileCount = getChunkCount(targetRectangle, chunkSize);
+        final Dimension tileChunkSize = chunkSize != null ? chunkSize : DEMFactory.getAddElevationTileSize(sourceProduct);
+        final int tileCount = getChunkCount(targetRectangle, tileChunkSize);
         pm.beginTask("Writing tile", tileCount);
         try (ProgressMonitorContext.Scope ignored = ProgressMonitorContext.use(pm)) {
-            final int x0 = targetRectangle.x;
-            final int y0 = targetRectangle.y;
-            final int w = targetRectangle.width;
-            final int h = targetRectangle.height;
-
-            final TileGeoreferencing tileGeoRef = new TileGeoreferencing(targetProduct, x0, y0, w, h);
-            final ProductData targetData = targetTile.getDataBuffer();
-            forEachChunk(targetRectangle, chunkSize, computeRectangle -> {
+            final ElevationModel model = initElevationModel();
+            forEachChunk(targetRectangle, tileChunkSize, computeRectangle -> {
                 try {
-                    DEMFactory.fillElevationData(dem, demNoDataValue, tileGeoRef, targetRectangle,
-                                                 computeRectangle, targetData, true, pm);
+                    final TileGeoreferencing chunkGeoRef = new TileGeoreferencing(
+                            targetProduct, computeRectangle.x, computeRectangle.y,
+                            computeRectangle.width, computeRectangle.height);
+                    DEMFactory.fillElevationTile(model, demNoDataValue, chunkGeoRef, targetTile,
+                                                 computeRectangle, true, pm);
                     pm.worked(1);
                 } catch (CancellationException e) {
                     throw e;
@@ -226,21 +292,37 @@ public class AddElevationOp extends Operator {
         void accept(Rectangle rectangle);
     }
 
-    private void initElevationModel() throws IOException {
-        if(demName == null || demName.isEmpty()) {
-            throw new OperatorException("DEM name is not specified.");
+    private ElevationModel initElevationModel() throws IOException {
+        final ElevationModel current = dem;
+        return current != null ? current : openElevationModel();
+    }
+
+    private synchronized ElevationModel openElevationModel() throws IOException {
+        if (disposed) {
+            // a tile computed late must not open a model that nobody would close
+            throw new OperatorException("The operator has been disposed");
         }
-        if(demResamplingMethod == null || demResamplingMethod.isEmpty()) {
+        if (dem != null) {
+            return dem;
+        }
+        if (demResamplingMethod == null || demResamplingMethod.isEmpty()) {
             throw new OperatorException("DEM resampling method is not specified.");
         }
-        if (demName.contains(externalDEMStr) && externalDEMFile != null) { // if external DEM file is specified by user
-            dem = new FileElevationModel(externalDEMFile, demResamplingMethod, externalDEMNoDataValue);
+        if (isExternalDEM()) {
+            if (externalDEMFile == null) {
+                throw new OperatorException("External DEM file is not specified.");
+            }
+            dem = new FileElevationModel(externalDEMFile, demResamplingMethod, externalDEMNoDataValue,
+                                         externalDEMApplyEGM == null || externalDEMApplyEGM);
             demNoDataValue = externalDEMNoDataValue;
-            demName = externalDEMFile.getPath();
         } else {
+            if (demName == null || demName.isEmpty()) {
+                throw new OperatorException("DEM name is not specified.");
+            }
             dem = DEMFactory.createElevationModel(demName, demResamplingMethod);
             demNoDataValue = dem.getDescriptor().getNoDataValue();
         }
+        return dem;
     }
 
     /**

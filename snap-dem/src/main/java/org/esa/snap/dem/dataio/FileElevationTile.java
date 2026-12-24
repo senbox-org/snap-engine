@@ -19,119 +19,175 @@ import com.bc.ceres.core.ProgressMonitor;
 import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.GeoPos;
 import org.esa.snap.core.datamodel.Product;
-import org.esa.snap.core.util.CachingObjectArray;
 import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.engine_utilities.gpf.TileGeoreferencing;
 
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.ArrayDeque;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 class FileElevationTile {
 
-    private CachingObjectArray linesCache;
-    private Product product;
     private static final int maxLines = 500;
-    private final List<Integer> indexList = new ArrayList<>(maxLines);
-    private boolean useDEMGravitationalModel = true;
-    private final EarthGravitationalModel96 egm;
+    private final AtomicReferenceArray<float[]> lines;
+    private final AtomicIntegerArray referenced;
+    private final ArrayDeque<Integer> clock = new ArrayDeque<>(maxLines);
+    private final Band band;
+    private final int width;
+    private Product product;
+    private volatile boolean useDEMGravitationalModel;
+    private volatile EarthGravitationalModel96 egm;
+    private volatile boolean disposed = false;
     private final double noDataValue;
+    private final float noDataFloat;
 
     public FileElevationTile(final Product product, final double noDataValue) throws IOException {
-        this.product = product;
-        this.noDataValue = noDataValue;
-        egm = EarthGravitationalModel96.instance();
+        this(product, noDataValue, true);
+    }
 
-        linesCache = new CachingObjectArray(getLineFactory());
-        linesCache.setCachedRange(0, product.getBandAt(0).getRasterHeight());
+    /**
+     * @param applyEGM when true the EGM96 geoid is loaded here, so a missing or undownloadable geoid fails
+     *                 construction instead of turning every later DEM lookup into NoData.
+     */
+    public FileElevationTile(final Product product, final double noDataValue, final boolean applyEGM) throws IOException {
+        this.useDEMGravitationalModel = applyEGM;
+        if (applyEGM) {
+            this.egm = EarthGravitationalModel96.instance();
+        }
+        this.product = product;
+        this.band = product.getBandAt(0);
+        this.width = band.getRasterWidth();
+        this.noDataValue = noDataValue;
+        this.noDataFloat = (float) noDataValue;
+        final int height = band.getRasterHeight();
+        this.lines = new AtomicReferenceArray<>(height);
+        this.referenced = new AtomicIntegerArray(height);
     }
 
     public float getSample(int pixelX, int pixelY) throws IOException {
-        final float[] line;
+        final float[] line = lines.get(pixelY);
+        if (line != null) {
+            if (referenced.get(pixelY) == 0) {
+                referenced.lazySet(pixelY, 1);
+            }
+            return line[pixelX];
+        }
+        return loadLine(pixelY)[pixelX];
+    }
+
+    private synchronized float[] loadLine(final int pixelY) throws IOException {
+        if (disposed) {
+            throw new IOException("FileElevationTile has been disposed");
+        }
+        float[] line = lines.get(pixelY);
+        if (line != null) {
+            return line;
+        }
         try {
-            // cancellation is checked in the line factory, when a line has to be read
-            line = (float[]) linesCache.getObject(pixelY);
+            ProgressMonitorContext.checkCanceled();
+            line = band.readPixels(0, pixelY, width, 1, new float[width],
+                                   ProgressMonitorContext.getCurrentProgressMonitorOrDefault(ProgressMonitor.NULL));
+            if (useDEMGravitationalModel) {
+                addGravitationalModel(pixelY, line);
+            }
         } catch (CancellationException e) {
             throw e;
         } catch (Exception e) {
             throw convertLineCacheException(e);
         }
-        return line[pixelX];
+        lines.set(pixelY, line);
+        referenced.set(pixelY, 0);
+        clock.addLast(pixelY);
+        evictIfNeeded(pixelY);
+        return line;
     }
 
-    public void dispose() {
+    private void evictIfNeeded(final int justLoaded) {
+        int steps = 2 * clock.size();
+        while (clock.size() > maxLines && steps-- > 0) {
+            final int candidate = clock.pollFirst();
+            if (candidate == justLoaded || referenced.getAndSet(candidate, 0) != 0) {
+                clock.addLast(candidate);
+                continue;
+            }
+            lines.set(candidate, null);
+        }
+        while (clock.size() > maxLines) {
+            final int candidate = clock.pollFirst();
+            if (candidate == justLoaded) {
+                clock.addLast(candidate);
+                break;
+            }
+            referenced.set(candidate, 0);
+            lines.set(candidate, null);
+        }
+    }
+
+    public synchronized void dispose() {
+        disposed = true;
         clearCache();
-        linesCache = null;
         if (product != null) {
             product.dispose();
             product = null;
         }
     }
 
-    public void clearCache() {
-        linesCache.clear();
-        synchronized (indexList) {
-            indexList.clear();
+    public synchronized void clearCache() {
+        for (int i = 0; i < lines.length(); i++) {
+            lines.set(i, null);
+            referenced.set(i, 0);
         }
-    }
-
-    private CachingObjectArray.ObjectFactory getLineFactory() {
-        final Band band = product.getBandAt(0);
-        final int width = product.getSceneRasterWidth();
-        return new CachingObjectArray.ObjectFactory() {
-            public Object createObject(final int pixelY) throws Exception {
-                updateCache(pixelY);
-                ProgressMonitorContext.checkCanceled();
-                float[] line = band.readPixels(0, pixelY, width, 1, new float[width],
-                                               ProgressMonitorContext.getCurrentProgressMonitorOrDefault(ProgressMonitor.NULL));
-                if (useDEMGravitationalModel) {
-                    addGravitationalModel(pixelY, line);
-                }
-                return line;
-            }
-        };
-    }
-
-    // Called when a line is loaded. Keeps at most maxLines lines cached by evicting the oldest loaded line.
-    private void updateCache(int index) {
-        synchronized (indexList) {
-            indexList.remove((Object) index);
-            indexList.add(0, index);
-            if (indexList.size() > maxLines) {
-                final int evictedLine = indexList.remove(indexList.size() - 1);
-                linesCache.removeObject(evictedLine);
-            }
-        }
+        clock.clear();
     }
 
     static int getMaxCachedLines() {
         return maxLines;
     }
 
-    private static IOException convertLineCacheException(Exception e) {
-        IOException ioe;
-        if (e instanceof IOException) {
-            ioe = (IOException) e;
-        } else {
-            ioe = new IOException();
-            ioe.setStackTrace(e.getStackTrace());
+    int getCachedLineCount() {
+        int count = 0;
+        for (int i = 0; i < lines.length(); i++) {
+            if (lines.get(i) != null) {
+                count++;
+            }
         }
-        return ioe;
+        return count;
     }
 
-    public void applyEarthGravitionalModel(boolean flag) {
-        useDEMGravitationalModel = flag;
+    private static IOException convertLineCacheException(Exception e) {
+        if (e instanceof IOException) {
+            return (IOException) e;
+        }
+        return new IOException(e.getMessage(), e);
+    }
+
+    public synchronized void applyEarthGravitionalModel(boolean flag) {
+        if (flag && egm == null) {
+            try {
+                egm = EarthGravitationalModel96.instance();
+            } catch (IOException e) {
+                throw new IllegalStateException("Unable to load the EGM96 geoid: " + e.getMessage(), e);
+            }
+        }
+        if (useDEMGravitationalModel != flag) {
+            useDEMGravitationalModel = flag;
+            clearCache();
+        }
     }
 
     private void addGravitationalModel(final int index, final float[] line) throws Exception {
         final GeoPos geoPos = new GeoPos();
         final TileGeoreferencing tileGeoRef = new TileGeoreferencing(product, 0, index, line.length, 1);
-        final double[][] v = new double[4][4];
+        final double[][] v = GeoidWorkspace.get();
         for (int i = 0; i < line.length; i++) {
-            if (line[i] != noDataValue) {
+            final float val = line[i];
+            if (!Float.isNaN(val) && val != noDataValue && val != noDataFloat) {
                 tileGeoRef.getGeoPos(i, index, geoPos);
-                line[i] += egm.getEGM(geoPos.lat, geoPos.lon, v);
+                if (geoPos.isValid()) {
+                    line[i] = val + egm.getEGM(geoPos.lat, geoPos.lon, v);
+                }
             }
         }
     }

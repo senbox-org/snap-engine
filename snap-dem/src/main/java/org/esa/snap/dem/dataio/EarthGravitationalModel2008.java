@@ -21,12 +21,12 @@ import org.esa.snap.engine_utilities.util.Maths;
 import org.esa.snap.engine_utilities.util.Settings;
 
 import java.io.BufferedInputStream;
-import java.io.DataInputStream;
-import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -78,6 +78,10 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
     private static IOException loadFailure = null;
     private static long loadFailureTime = 0L;
     private static boolean fallbackWarned = false;
+    // After this many failed loads the failure is final for the session: a machine that cannot get the grid must
+    // not try the download again every RETRY_INTERVAL_MS for as long as SNAP runs
+    static final int MAX_LOAD_ATTEMPTS = 3;
+    private static int failedLoads = 0;
 
     private final short[] undulationCm;
 
@@ -93,7 +97,8 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
             return;
         }
         if (loadFailure != null) {
-            if ((System.nanoTime() - loadFailureTime) / 1_000_000L < retryIntervalMs) {
+            if (failedLoads >= MAX_LOAD_ATTEMPTS
+                    || (System.nanoTime() - loadFailureTime) / 1_000_000L < retryIntervalMs) {
                 throw loadFailure;
             }
             loadFailure = null;
@@ -114,15 +119,20 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
         loadFailure = e;
         loadFailureTime = System.nanoTime();   // monotonic: a clock change must not shorten the wait
         fallbackWarned = false;     // warn again for every failed attempt
-        return e;
+        if (++failedLoads >= MAX_LOAD_ATTEMPTS) {
+            loadFailure = new IOException("EGM2008 geoid grid unavailable after " + failedLoads
+                                                  + " failed attempts; restart SNAP to try again (" + e.getMessage() + ")", e);
+            SystemUtils.LOG.warning(loadFailure.getMessage());
+        }
+        return loadFailure;
     }
 
     /**
      * Loads the grid from {@code dir}, fetching it first if it is missing. A local copy that cannot be read
-     * (an interrupted or damaged download) would otherwise fail forever, so it is deleted and fetched once more.
+     * (an interrupted or damaged download) would otherwise fail forever, so it is fetched once more.
      */
     static EarthGravitationalModel2008 load(final File dir, final ZipFetcher fetcher) throws IOException {
-        if (!dir.exists() && !dir.mkdirs()) {
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
             throw new IOException("Unable to create " + dir);
         }
         File zip = new File(dir, ZIPNAME);
@@ -132,10 +142,8 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
         try {
             return new EarthGravitationalModel2008(zip);
         } catch (IOException corrupt) {
-            SystemUtils.LOG.warning("Discarding unreadable " + zip + ": " + corrupt.getMessage());
-            if (!zip.delete()) {
-                throw corrupt;
-            }
+            // replaced by the download only when that is complete: the read error may be a passing one
+            SystemUtils.LOG.warning("Replacing unreadable " + zip + ": " + corrupt.getMessage());
             return new EarthGravitationalModel2008(fetcher.fetch(new File(dir, ZIPNAME)));
         }
     }
@@ -148,13 +156,15 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
         loadFailure = null;
         loadFailureTime = 0L;
         fallbackWarned = false;
+        failedLoads = 0;
         retryIntervalMs = RETRY_INTERVAL_MS;
     }
 
     /**
      * EGM2008, or EGM96 with a warning when the EGM2008 grid cannot be loaded (for example offline on first use).
      * Heights referenced to EGM2008 are then converted with EGM96, as before this model existed. The load is
-     * tried again {@value #RETRY_INTERVAL_MS} ms after a failure, so a transient failure does not last the session.
+     * tried again {@value #RETRY_INTERVAL_MS} ms after a failure, so a transient failure does not last the session,
+     * but at most {@value #MAX_LOAD_ATTEMPTS} times; after that EGM96 is used until SNAP is restarted.
      */
     public static GeoidModel instanceOrEGM96() throws IOException {
         try {
@@ -168,9 +178,16 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
     private static synchronized void warnFallback(final IOException e) {
         if (!fallbackWarned) {
             fallbackWarned = true;
+            final String retry;
+            if (failedLoads >= MAX_LOAD_ATTEMPTS) {
+                retry = "Not retried in this session; restart SNAP to use EGM2008.";
+            } else {
+                retry = "Retrying in " + (retryIntervalMs >= 60_000L
+                        ? (retryIntervalMs / 60_000L) + " minutes"
+                        : Math.max(1L, (retryIntervalMs + 999L) / 1000L) + " seconds") + ".";
+            }
             SystemUtils.LOG.severe("EGM2008 geoid grid unavailable (" + e.getMessage() + "); Copernicus DEM " +
-                    "heights are converted with EGM96 instead, which differs by up to 12 m. Retrying in " +
-                    retryIntervalMs / 60000 + " minutes.");
+                    "heights are converted with EGM96 instead, which differs by up to 12 m. " + retry);
         }
     }
 
@@ -182,16 +199,30 @@ public final class EarthGravitationalModel2008 implements GeoidModel {
             if (entry == null) {
                 throw new IOException(zip + " does not contain " + NAME);
             }
-            try (final InputStream in = zipFile.getInputStream(entry);
-                 final DataInputStream data = new DataInputStream(new BufferedInputStream(in, 1 << 16))) {
-                for (int i = 0; i < undulationCm.length; i++) {
-                    undulationCm[i] = data.readShort();
+            try (final InputStream in = new BufferedInputStream(zipFile.getInputStream(entry), 1 << 16)) {
+                final byte[] buf = new byte[1 << 16];
+                final ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN);
+                int dst = 0;
+                int carry = 0;
+                while (dst < undulationCm.length) {
+                    final int maxBytes = Math.min(buf.length - carry, (undulationCm.length - dst) * Short.BYTES - carry);
+                    final int n = in.read(buf, carry, maxBytes);
+                    if (n == -1) {
+                        throw new IOException(NAME + " is smaller than " + NUM_LATS + " x " + NUM_LONS + " values");
+                    }
+                    final int total = carry + n;
+                    final int shorts = total >>> 1;
+                    bb.limit(shorts << 1).position(0);
+                    bb.asShortBuffer().get(undulationCm, dst, shorts);
+                    dst += shorts;
+                    carry = total & 1;
+                    if (carry == 1) {
+                        buf[0] = buf[total - 1];
+                    }
                 }
-                if (data.read() != -1) {
+                if (in.read() != -1) {
                     throw new IOException(NAME + " is larger than " + NUM_LATS + " x " + NUM_LONS + " values");
                 }
-            } catch (EOFException e) {
-                throw new IOException(NAME + " is smaller than " + NUM_LATS + " x " + NUM_LONS + " values", e);
             }
         }
     }

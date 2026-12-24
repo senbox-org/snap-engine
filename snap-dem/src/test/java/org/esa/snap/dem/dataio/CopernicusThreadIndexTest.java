@@ -57,7 +57,7 @@ public class CopernicusThreadIndexTest {
                     assertEquals(resampling.getName() + " #" + k + " at " + geoPos,
                                  Double.doubleToLongBits(expected), Double.doubleToLongBits(actual));
                     noData += actual == SyntheticCopernicusModel.NO_DATA ? 1 : 0;
-                    nearestStep += isNearStep(model, geoPos) ? 1 : 0;
+                    nearestStep += isNearStep(model, resampling, geoPos) ? 1 : 0;
                 }
                 assertTrue("covers no-data pixels", noData > 0);
                 assertTrue("covers the nearest-neighbour band at the 50 degree step", nearestStep > 0);
@@ -136,20 +136,21 @@ public class CopernicusThreadIndexTest {
         geoPos.lat = (k & 1) == 0 ? 45.99 - (k % 1999) * 0.00099 : 50.02 - (k % 401) * 0.0001;
     }
 
-    private static boolean isNearStep(CopernicusElevationModel model, GeoPos geoPos) {
+    private static boolean isNearStep(CopernicusElevationModel model, Resampling resampling, GeoPos geoPos) {
         final double pixelY = model.getIndexY(geoPos);
         final int dist = Math.abs(((int) (pixelY + 0.5)) - 90 * SyntheticCopernicusModel.TILE);
-        return Math.abs(dist - 50 * SyntheticCopernicusModel.TILE) <= 2;
+        final int guard = Math.max(2, resampling.getKernelSize() / 2 + 1);
+        return Math.abs(dist - 50 * SyntheticCopernicusModel.TILE) <= guard;
     }
 
-    /** The former getElevation, with a new index per call. */
+    /** The reference getElevation, with a new index per call. */
     private static double reference(CopernicusElevationModel model, Resampling resampling, GeoPos geoPos) throws Exception {
         final double pixelY = model.getIndexY(geoPos);
         final int w = model.getWidth(), h = model.getHeight();
         final double elevation;
-        if (isNearStep(model, geoPos)) {
+        if (isNearStep(model, resampling, geoPos)) {
             final Resampling.Index index = Resampling.NEAREST_NEIGHBOUR.createIndex();
-            Resampling.NEAREST_NEIGHBOUR.computeIndex(model.getIndexX(geoPos), pixelY, w, h, index);
+            Resampling.NEAREST_NEIGHBOUR.computeCornerBasedIndex(model.getIndexX(geoPos), pixelY, w, h, index);
             elevation = Resampling.NEAREST_NEIGHBOUR.resample(model, index);
         } else {
             final Resampling.Index index = resampling.createIndex();

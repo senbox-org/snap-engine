@@ -15,55 +15,18 @@
  */
 package org.esa.snap.landcover.dataio.AAFC;
 
-import org.esa.snap.core.dataop.resamp.Resampling;
-import org.esa.snap.core.util.ResourceInstaller;
-import org.esa.snap.engine_utilities.util.Settings;
-import org.esa.snap.landcover.dataio.AbstractLandCoverModelDescriptor;
-import org.esa.snap.landcover.dataio.FileLandCoverUTMModel;
-import org.esa.snap.landcover.dataio.LandCoverModel;
-
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.Path;
-
-public class AESBEOS2012CropModelDescriptor extends AbstractLandCoverModelDescriptor {
+/**
+ * The 2012 inventory as AAFC now publishes it: one archive per province, version 4.
+ * It replaces the UTM zone files (versions 2 and 3), of which zone 19 was never published.
+ * There is no 2012 inventory of Newfoundland and Labrador.
+ */
+public class AESBEOS2012CropModelDescriptor extends AAFCCropModelDescriptor {
 
     public static final String NAME = "AAFC Canada 2012 Crop";
 
-    private static final File INSTALL_DIR = new File(Settings.instance().getAuxDataFolder().getAbsolutePath(),
-            "LandCover" + File.separator + "AAFC" + File.separator + "AESB_EOS_Crop_2012");
-    private static final File[] fileList = new File[]{
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM10_30m_v2.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM11_30m_v3.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM12_30m_v3.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM13_30m_v2.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM14_30m_v2.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM15_30m_v2.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM16_30m_v2.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM17_30m_v2.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM18_30m_v2.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM19_30m_v2.zip"),
-            new File(INSTALL_DIR, "STB-EOS_2012_CI_UTM20_30m_v3.zip")
-    };
-
     public AESBEOS2012CropModelDescriptor() {
-        remotePath = "https://step.esa.int/auxdata/landcover/AAFC/AESB_EOS_Crop_2012/";
-        name = NAME;
-        NO_DATA_VALUE = -9999d;
-        installDir = INSTALL_DIR;
-        metadataFileName = "AAFC_Crop_Mapping_2012_v2_Metadata_EN.xml";
-        final Path moduleBasePath = ResourceInstaller.findModuleCodeBasePath(this.getClass());
-        metadataSrcPath = moduleBasePath.resolve("org/esa/snap/landcover/auxdata/aafc/AAFC_Crop_Mapping_2012/");
-        colourIndexFile = moduleBasePath.resolve("org/esa/snap/landcover/auxdata/aafc/aafc_crop_index.col");
-    }
-
-    @Override
-    public LandCoverModel createLandCoverModel(final Resampling resampling) throws IOException {
-        return new FileLandCoverUTMModel(this, fileList, resampling);
-    }
-
-    @Override
-    public String getGrouping() {
-        return "AAFC Crop Index";
+        super(2012,
+                "ab_v4", "bc_v4", "mb_v4", "nb_v4", "ns_v4",
+                "on_v4", "pe_v4", "qc_v4", "sk_v4");
     }
 }

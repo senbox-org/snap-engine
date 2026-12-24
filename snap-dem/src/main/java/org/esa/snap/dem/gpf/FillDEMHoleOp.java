@@ -16,11 +16,10 @@
 package org.esa.snap.dem.gpf;
 
 import com.bc.ceres.core.ProgressMonitor;
+import eu.esa.snap.core.util.ProgressMonitorContext;
 import org.esa.snap.core.datamodel.Band;
-import org.esa.snap.core.datamodel.PixelPos;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
-import org.esa.snap.core.datamodel.VirtualBand;
 import org.esa.snap.core.gpf.Operator;
 import org.esa.snap.core.gpf.OperatorException;
 import org.esa.snap.core.gpf.OperatorSpi;
@@ -34,6 +33,7 @@ import org.esa.snap.engine_utilities.gpf.OperatorUtils;
 import org.esa.snap.engine_utilities.util.Maths;
 
 import java.awt.Rectangle;
+import java.util.concurrent.CancellationException;
 
 /**
  * Fill hole pixels in source product with linear interpolations in both x and y directions.
@@ -46,6 +46,9 @@ import java.awt.Rectangle;
         copyright = "Copyright (C) 2014 by Array Systems Computing Inc.",
         description = "Fill holes in given DEM product file.")
 public final class FillDEMHoleOp extends Operator {
+
+    /** How far from a hole its data may be. Fixed, so that the result does not depend on the tile size. */
+    static final int MAX_SEARCH_PIXELS = 128;
 
     @SourceProduct(alias = "source")
     private Product sourceProduct;
@@ -61,8 +64,9 @@ public final class FillDEMHoleOp extends Operator {
 
     private int sourceImageWidth;
     private int sourceImageHeight;
-
-    private enum Direction {UP, DOWN, LEFT, RIGHT}
+    private double noDataVal;
+    private long noDataBits;
+    private double noDataFloat;
 
     /**
      * Initializes this operator and sets the one and only target product.
@@ -81,6 +85,10 @@ public final class FillDEMHoleOp extends Operator {
         ensureSingleRasterSize(sourceProduct);
 
         try {
+            noDataVal = NoDataValue != null ? NoDataValue : 0.0;
+            noDataBits = Double.doubleToLongBits(noDataVal);
+            noDataFloat = (float) noDataVal;
+
             getSourceImageDimension();
 
             createTargetProduct();
@@ -111,6 +119,7 @@ public final class FillDEMHoleOp extends Operator {
         addSelectedBands();
 
         ProductUtils.copyProductNodes(sourceProduct, targetProduct);
+        ProductUtils.copyPreferredTileSize(sourceProduct, targetProduct);
     }
 
     /**
@@ -125,11 +134,7 @@ public final class FillDEMHoleOp extends Operator {
             throw new OperatorException("Source bands must all be the same size");
         }
         for (Band srcBand : srcBands) {
-            if (srcBand instanceof VirtualBand) {
-                ProductUtils.copyVirtualBand(targetProduct, (VirtualBand) srcBand, srcBand.getName());
-            } else {
-                ProductUtils.copyBand(srcBand.getName(), sourceProduct, targetProduct, false);
-            }
+            ProductUtils.copyBand(srcBand.getName(), sourceProduct, targetProduct, false);
         }
     }
 
@@ -145,13 +150,12 @@ public final class FillDEMHoleOp extends Operator {
     @Override
     public void computeTile(Band targetBand, Tile targetTile, ProgressMonitor pm) throws OperatorException {
 
-        try {
+        try (ProgressMonitorContext.Scope ignored = ProgressMonitorContext.use(pm)) {
             final Rectangle targetTileRectangle = targetTile.getRectangle();
             final int x0 = targetTileRectangle.x;
             final int y0 = targetTileRectangle.y;
             final int w = targetTileRectangle.width;
             final int h = targetTileRectangle.height;
-            //System.out.println("x0 = " + x0 + ", y0 = " + y0 + ", w = " + w + ", h = " + h);
 
             final Rectangle sourceTileRectangle = getSourceRectangle(x0, y0, w, h);
             final Band sourceBand = sourceProduct.getBand(targetBand.getName());
@@ -159,23 +163,149 @@ public final class FillDEMHoleOp extends Operator {
             final ProductData srcData = sourceTile.getDataBuffer();
             final ProductData trgData = targetTile.getDataBuffer();
 
-            final int maxY = y0 + h;
+            final int sx0 = sourceTileRectangle.x;
+            final int sy0 = sourceTileRectangle.y;
+            final int sxMax = sx0 + sourceTileRectangle.width;
+            final int syMax = sy0 + sourceTileRectangle.height;
             final int maxX = x0 + w;
-            double v;
+            final int maxY = y0 + h;
+
+            // Precompute horizontal linear interpolations in O(h * sourceWidth)
+            final double[] horizInterp = new double[w * h];
+            final boolean[] hasHoriz = new boolean[w * h];
+            final boolean[] isHoleMask = new boolean[w * h];
+            final int[] leftX = new int[w];
+            final double[] leftVal = new double[w];
+            boolean anyHole = false;
+
             for (int y = y0; y < maxY; ++y) {
-                for (int x = x0; x < maxX; ++x) {
-                    v = srcData.getElemDoubleAt(sourceTile.getDataBufferIndex(x, y));
-                    if (NoDataValue.equals(v)) {
-                        v = getPixelValueByInterpolation(x, y, srcData, sourceTile);
+                ProgressMonitorContext.checkCanceled(pm);
+                final int rowOff = (y - y0) * w;
+
+                int lastValidX = -1;
+                double lastValidV = 0.0;
+                for (int x = sx0; x < maxX; ++x) {
+                    final double v = srcData.getElemDoubleAt(sourceTile.getDataBufferIndex(x, y));
+                    final boolean hole = isHole(v);
+                    if (!hole) {
+                        lastValidX = x;
+                        lastValidV = v;
                     }
-                    trgData.setElemDoubleAt(targetTile.getDataBufferIndex(x, y), v);
+                    if (x >= x0) {
+                        final int rx = x - x0;
+                        if (hole) {
+                            isHoleMask[rowOff + rx] = true;
+                            anyHole = true;
+                            leftX[rx] = lastValidX;
+                            leftVal[rx] = lastValidV;
+                        } else {
+                            trgData.setElemDoubleAt(targetTile.getDataBufferIndex(x, y), v);
+                        }
+                    }
+                }
+
+                if (!anyHole) {
+                    continue;
+                }
+
+                int nextValidX = -1;
+                double nextValidV = 0.0;
+                for (int x = sxMax - 1; x >= x0; --x) {
+                    final double v = srcData.getElemDoubleAt(sourceTile.getDataBufferIndex(x, y));
+                    if (!isHole(v)) {
+                        nextValidX = x;
+                        nextValidV = v;
+                    } else if (x < maxX) {
+                        final int rx = x - x0;
+                        if (leftX[rx] >= 0 && nextValidX >= 0
+                                && x - leftX[rx] <= MAX_SEARCH_PIXELS && nextValidX - x <= MAX_SEARCH_PIXELS) {
+                            final double mu = (double) (x - leftX[rx]) / (double) (nextValidX - leftX[rx]);
+                            horizInterp[rowOff + rx] = Maths.interpolationLinear(leftVal[rx], nextValidV, mu);
+                            hasHoriz[rowOff + rx] = true;
+                        }
+                    }
                 }
             }
+
+            if (!anyHole) {
+                return;
+            }
+
+            // Precompute vertical linear interpolations in O(w * sourceHeight) and write hole pixels
+            final int[] upY = new int[h];
+            final double[] upVal = new double[h];
+
+            for (int x = x0; x < maxX; ++x) {
+                if (((x - x0) & 31) == 0) {
+                    ProgressMonitorContext.checkCanceled(pm);
+                }
+                final int rx = x - x0;
+                boolean colHasHole = false;
+                for (int ry = 0; ry < h; ++ry) {
+                    if (isHoleMask[ry * w + rx]) {
+                        colHasHole = true;
+                        break;
+                    }
+                }
+                if (!colHasHole) {
+                    continue;
+                }
+
+                int lastValidY = -1;
+                double lastValidV = 0.0;
+                for (int y = sy0; y < maxY; ++y) {
+                    final double v = srcData.getElemDoubleAt(sourceTile.getDataBufferIndex(x, y));
+                    if (!isHole(v)) {
+                        lastValidY = y;
+                        lastValidV = v;
+                    } else if (y >= y0) {
+                        final int ry = y - y0;
+                        upY[ry] = lastValidY;
+                        upVal[ry] = lastValidV;
+                    }
+                }
+
+                int nextValidY = -1;
+                double nextValidV = 0.0;
+                for (int y = syMax - 1; y >= y0; --y) {
+                    final double v = srcData.getElemDoubleAt(sourceTile.getDataBufferIndex(x, y));
+                    if (!isHole(v)) {
+                        nextValidY = y;
+                        nextValidV = v;
+                    } else if (y < maxY) {
+                        final int ry = y - y0;
+                        final int idx = ry * w + rx;
+                        final boolean hasVert = upY[ry] >= 0 && nextValidY >= 0
+                                && y - upY[ry] <= MAX_SEARCH_PIXELS && nextValidY - y <= MAX_SEARCH_PIXELS;
+                        double filled;
+                        if (hasVert) {
+                            final double mu = (double) (y - upY[ry]) / (double) (nextValidY - upY[ry]);
+                            final double vVert = Maths.interpolationLinear(upVal[ry], nextValidV, mu);
+                            filled = hasHoriz[idx] ? (vVert + horizInterp[idx]) * 0.5 : vVert;
+                        } else if (hasHoriz[idx]) {
+                            filled = horizInterp[idx];
+                        } else {
+                            // too far from any data: unchanged. The no-data value of the band may be another one than
+                            // the parameter (e.g. NaN), so writing that could turn a void into a valid height
+                            filled = v;
+                        }
+                        trgData.setElemDoubleAt(targetTile.getDataBufferIndex(x, y), filled);
+                    }
+                }
+            }
+        } catch (CancellationException e) {
+            throw e;
         } catch (Throwable e) {
             OperatorUtils.catchOperatorException(getId(), e);
         } finally {
             pm.done();
         }
+    }
+
+    private boolean isHole(final double v) {
+        return Double.isNaN(v) || Double.doubleToLongBits(v) == noDataBits
+                // a float band can only hold the nearest float of e.g. -9999.9
+                || v == noDataFloat;
     }
 
     /**
@@ -188,118 +318,15 @@ public final class FillDEMHoleOp extends Operator {
      * @return The source tile rectangle.
      */
     private Rectangle getSourceRectangle(final int tx0, final int ty0, final int tw, final int th) {
-        // extend target rectangle by 20% to all directions
-        final int x0 = Math.max(0, tx0 - tw / 5);
-        final int y0 = Math.max(0, ty0 - th / 5);
-        final int xMax = Math.min(tx0 + tw - 1 + tw / 5, sourceImageWidth);
-        final int yMax = Math.min(ty0 + th - 1 + th / 5, sourceImageHeight);
+        final int marginX = MAX_SEARCH_PIXELS;
+        final int marginY = MAX_SEARCH_PIXELS;
+        final int x0 = Math.max(0, tx0 - marginX);
+        final int y0 = Math.max(0, ty0 - marginY);
+        final int xMax = Math.min(tx0 + tw - 1 + marginX, sourceImageWidth - 1);
+        final int yMax = Math.min(ty0 + th - 1 + marginY, sourceImageHeight - 1);
         final int w = xMax - x0 + 1;
         final int h = yMax - y0 + 1;
         return new Rectangle(x0, y0, w, h);
-    }
-
-    /**
-     * Compute pixel value using linear interpolations in both x and y direction.
-     *
-     * @param x       The X coordinate of the given pixel.
-     * @param y       The Y coordinate of the given pixel.
-     * @param srcData The source data.
-     * @param srcTile The source tile.
-     * @return The interpolated pixel value.
-     */
-    private double getPixelValueByInterpolation(
-            final int x, final int y, final ProductData srcData, final Tile srcTile) {
-
-        final PixelPos pixelUp = new PixelPos(x, y);
-        final PixelPos pixelDown = new PixelPos(x, y);
-        final PixelPos pixelLeft = new PixelPos(x, y);
-        final PixelPos pixelRight = new PixelPos(x, y);
-
-        final double vUp = getNearestNonHolePixelPosition(x, y, srcData, srcTile, pixelUp, Direction.UP);
-        final double vDown = getNearestNonHolePixelPosition(x, y, srcData, srcTile, pixelDown, Direction.DOWN);
-        final double vLeft = getNearestNonHolePixelPosition(x, y, srcData, srcTile, pixelLeft, Direction.LEFT);
-        final double vRight = getNearestNonHolePixelPosition(x, y, srcData, srcTile, pixelRight, Direction.RIGHT);
-
-        double v1 = NoDataValue;
-        if (vUp != NoDataValue && vDown != NoDataValue) {
-            final double mu = (y - pixelUp.y) / (pixelDown.y - pixelUp.y);
-            v1 = Maths.interpolationLinear(vUp, vDown, mu);
-        }
-
-        double v2 = NoDataValue;
-        if (vLeft != NoDataValue && vRight != NoDataValue) {
-            final double mu = (x - pixelLeft.x) / (pixelRight.x - pixelLeft.x);
-            v2 = Maths.interpolationLinear(vLeft, vRight, mu);
-        }
-
-        if (v1 != NoDataValue && v2 != NoDataValue) {
-            return (v1 + v2) / 2.0;
-        } else if (v1 != NoDataValue) {
-            return v1;
-        } else if (v2 != NoDataValue) {
-            return v2;
-        } else {
-            return NoDataValue;
-        }
-    }
-
-    /**
-     * Get the position and value for the nearest non-hole pixel in a given direction.
-     *
-     * @param x       The X coordinate of the given pixel.
-     * @param y       The Y coordinate of the given pixel.
-     * @param srcData The source data.
-     * @param srcTile The source tile.
-     * @param pixel   The pixel position.
-     * @param dir     The direction enum which can be "up", "down", "left" and "right".
-     * @return The pixel value.
-     */
-    private double getNearestNonHolePixelPosition(final int x, final int y, final ProductData srcData,
-                                                  final Tile srcTile, final PixelPos pixel, final Direction dir) {
-
-        final Rectangle srcTileRectangle = srcTile.getRectangle();
-        final int x0 = srcTileRectangle.x;
-        final int y0 = srcTileRectangle.y;
-        final int w = srcTileRectangle.width;
-        final int h = srcTileRectangle.height;
-
-        if (dir == Direction.UP) {
-            for (int yy = y; yy >= y0; yy--) {
-                final double v = srcData.getElemDoubleAt(srcTile.getDataBufferIndex(x, yy));
-                if (v != NoDataValue) {
-                    pixel.y = yy;
-                    return v;
-                }
-            }
-        } else if (dir == Direction.DOWN) {
-            for (int yy = y; yy < y0 + h; yy++) {
-                final double v = srcData.getElemDoubleAt(srcTile.getDataBufferIndex(x, yy));
-                if (v != NoDataValue) {
-                    pixel.y = yy;
-                    return v;
-                }
-            }
-        } else if (dir == Direction.LEFT) {
-            for (int xx = x; xx >= x0; xx--) {
-                final double v = srcData.getElemDoubleAt(srcTile.getDataBufferIndex(xx, y));
-                if (v != NoDataValue) {
-                    pixel.x = xx;
-                    return v;
-                }
-            }
-        } else if (dir == Direction.RIGHT) {
-            for (int xx = x; xx < x0 + w; xx++) {
-                final double v = srcData.getElemDoubleAt(srcTile.getDataBufferIndex(xx, y));
-                if (v != NoDataValue) {
-                    pixel.x = xx;
-                    return v;
-                }
-            }
-        } else {
-            throw new OperatorException("Invalid direction");
-        }
-
-        return NoDataValue;
     }
 
 

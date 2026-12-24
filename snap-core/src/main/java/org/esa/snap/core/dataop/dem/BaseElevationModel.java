@@ -25,6 +25,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.locks.LockSupport;
 
 public abstract class BaseElevationModel implements ElevationModel, Resampling.Raster {
 
@@ -49,6 +50,7 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
     protected final Resampling.Raster resamplingRaster;
     // getElevation is called per pixel from many threads: one reusable index per thread instead of one per call
     private final ThreadLocal<Resampling.Index> threadIndex;
+    private static final ThreadLocal<GeoPos> THREAD_GEO_POS = ThreadLocal.withInitial(GeoPos::new);
 
     // see tileAfterDisposal: each repeat reads a freshly loaded tile, so needing more than a few
     // means other threads evict tiles faster than one sample can be read
@@ -100,16 +102,31 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
     }
 
     public double getElevation(final GeoPos geoPos) throws Exception {
-        if (geoPos.lon > 180) {
-            geoPos.lon -= 360;
+        if (!Double.isFinite(geoPos.lat) || !Double.isFinite(geoPos.lon)) {
+            return NO_DATA_VALUE;
         }
-        final double pixelY = getIndexY(geoPos);
-        if (pixelY < 0 || Double.isNaN(pixelY)) {
+        final GeoPos queryPos;
+        if (geoPos.lon > 180.0 || geoPos.lon < -180.0) {
+            double lon = ((geoPos.lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+            if (lon == -180.0 && geoPos.lon > 0.0) {
+                lon = 180.0;
+            }
+            queryPos = THREAD_GEO_POS.get();
+            queryPos.setLocation(geoPos.lat, lon);
+        } else {
+            queryPos = geoPos;
+        }
+        final double pixelY = getIndexY(queryPos);
+        if (!Double.isFinite(pixelY) || pixelY < 0 || pixelY > RASTER_HEIGHT) {
+            return NO_DATA_VALUE;
+        }
+        final double pixelX = getIndexX(queryPos);
+        if (!Double.isFinite(pixelX) || pixelX < 0 || pixelX > RASTER_WIDTH) {
             return NO_DATA_VALUE;
         }
 
         final Resampling.Index index = getThreadIndex();
-        resampling.computeCornerBasedIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, index);
+        resampling.computeCornerBasedIndex(pixelX, pixelY, RASTER_WIDTH, RASTER_HEIGHT, index);
         final double elevation = resampling.resample(resamplingRaster, index);
         return Double.isNaN(elevation) ? NO_DATA_VALUE : elevation;
     }
@@ -149,11 +166,10 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
             elevationTileCache.add(0, tile);
             while (elevationTileCache.size() > maxCacheSize) {
                 final int index = elevationTileCache.size() - 1;
-                final ElevationTile lastTile = elevationTileCache.get(index);
+                final ElevationTile lastTile = elevationTileCache.remove(index);
                 if (lastTile != null) {
                     lastTile.dispose();
                 }
-                elevationTileCache.remove(index);
             }
         }
     }
@@ -162,11 +178,32 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
     // check for cancellation when a tile has to be downloaded or read, and the callers' pixel loops
     // (e.g. DEMFactory) check per row.
     public final double getSample(final double pixelX, final double pixelY) throws Exception {
-        final int tileXIndex = (int) (pixelX * NUM_PIXELS_PER_TILE_X_inv);
-        final int tileYIndex = (int) (pixelY * NUM_PIXELS_PER_TILE_Y_inv);
+        if (!Double.isFinite(pixelX) || !Double.isFinite(pixelY)) {
+            return Double.NaN;
+        }
+        final int px = (int) Math.floor(pixelX);
+        final int py = (int) Math.floor(pixelY);
+        if (px < 0 || px >= RASTER_WIDTH || py < 0 || py >= RASTER_HEIGHT) {
+            return Double.NaN;
+        }
+        int tileXIndex = (int) (px * NUM_PIXELS_PER_TILE_X_inv);
+        if (tileXIndex * NUM_PIXELS_PER_TILE_X > px) {
+            tileXIndex--;
+        } else if ((tileXIndex + 1) * NUM_PIXELS_PER_TILE_X <= px) {
+            tileXIndex++;
+        }
+        int tileYIndex = (int) (py * NUM_PIXELS_PER_TILE_Y_inv);
+        if (tileYIndex * NUM_PIXELS_PER_TILE_Y > py) {
+            tileYIndex--;
+        } else if ((tileYIndex + 1) * NUM_PIXELS_PER_TILE_Y <= py) {
+            tileYIndex++;
+        }
         final ElevationFile file = elevationFiles[tileXIndex][tileYIndex];
-        final int x = (int) (pixelX - tileXIndex * NUM_PIXELS_PER_TILE_X);
-        final int y = (int) (pixelY - tileYIndex * NUM_PIXELS_PER_TILE_Y);
+        if (file == null) {
+            return Double.NaN;
+        }
+        final int x = px - tileXIndex * NUM_PIXELS_PER_TILE_X;
+        final int y = py - tileYIndex * NUM_PIXELS_PER_TILE_Y;
         ElevationTile tile = file.getTile();
         for (int attempt = 0; ; attempt++) {
             if (tile == null) {
@@ -180,7 +217,7 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
                 continue;
             }
             if (!tile.isDisposed()) {
-                return sample == NO_DATA_VALUE ? Double.NaN : sample;
+                return (Double.isNaN(sample) || sample == NO_DATA_VALUE) ? Double.NaN : sample;
             }
             tile = tileAfterDisposal(file, tile, attempt, null);
         }
@@ -207,34 +244,85 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
             }
             throw e;
         }
+        if (attempt == 1) {
+            Thread.yield();
+        } else if (attempt > 1) {
+            LockSupport.parkNanos(100_000L * attempt);
+        }
         return file.getTile();
     }
 
     public final boolean getSamples(final int[] xArray, final int[] yArray, final double[][] samples) throws Exception {
         boolean allValid = true;
+        int cachedTileX = -1;
+        int cachedTileY = -1;
+        ElevationFile cachedFile = null;
+        ElevationTile cachedTile = null;
         int i = 0;
         for (int y : yArray) {
-            final int tileYIndex = (int) (y * NUM_PIXELS_PER_TILE_Y_inv);
+            if (y < 0 || y >= RASTER_HEIGHT) {
+                for (int j = 0; j < xArray.length; j++) {
+                    samples[i][j] = Double.NaN;
+                }
+                allValid = false;
+                ++i;
+                continue;
+            }
+            int tileYIndex = (int) (y * NUM_PIXELS_PER_TILE_Y_inv);
+            if (tileYIndex * NUM_PIXELS_PER_TILE_Y > y) {
+                tileYIndex--;
+            } else if ((tileYIndex + 1) * NUM_PIXELS_PER_TILE_Y <= y) {
+                tileYIndex++;
+            }
             final int pixelY = y - tileYIndex * NUM_PIXELS_PER_TILE_Y;
 
             int j = 0;
             for (int x : xArray) {
-                final int tileXIndex = (int) (x * NUM_PIXELS_PER_TILE_X_inv);
-
-                final ElevationFile file = elevationFiles[tileXIndex][tileYIndex];
+                if (x < 0 || x >= RASTER_WIDTH) {
+                    samples[i][j] = Double.NaN;
+                    allValid = false;
+                    ++j;
+                    continue;
+                }
+                int tileXIndex = (int) (x * NUM_PIXELS_PER_TILE_X_inv);
+                if (tileXIndex * NUM_PIXELS_PER_TILE_X > x) {
+                    tileXIndex--;
+                } else if ((tileXIndex + 1) * NUM_PIXELS_PER_TILE_X <= x) {
+                    tileXIndex++;
+                }
                 final int pixelX = x - tileXIndex * NUM_PIXELS_PER_TILE_X;
-                ElevationTile tile = file.getTile();
+
+                ElevationFile file;
+                ElevationTile tile;
+                if (tileXIndex == cachedTileX && tileYIndex == cachedTileY) {
+                    file = cachedFile;
+                    tile = cachedTile;
+                    if (tile != null && tile.isDisposed()) {
+                        tile = file != null ? file.getTile() : null;
+                        cachedTile = tile;
+                    }
+                } else {
+                    file = elevationFiles[tileXIndex][tileYIndex];
+                    tile = file != null ? file.getTile() : null;
+                    cachedTileX = tileXIndex;
+                    cachedTileY = tileYIndex;
+                    cachedFile = file;
+                    cachedTile = tile;
+                }
+
                 for (int attempt = 0; tile != null; attempt++) {
                     try {
                         samples[i][j] = tile.getSample(pixelX, pixelY);
                     } catch (Exception e) {
                         tile = tileAfterDisposal(file, tile, attempt, e);
+                        cachedTile = tile;
                         continue;
                     }
                     if (!tile.isDisposed()) {
                         break;
                     }
                     tile = tileAfterDisposal(file, tile, attempt, null);
+                    cachedTile = tile;
                 }
                 if (tile == null) {
                     samples[i][j] = Double.NaN;
@@ -243,7 +331,7 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
                     continue;
                 }
 
-                if (samples[i][j] == NO_DATA_VALUE) {
+                if (Double.isNaN(samples[i][j]) || samples[i][j] == NO_DATA_VALUE) {
                     samples[i][j] = Double.NaN;
                     allValid = false;
                 }
@@ -255,13 +343,15 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
     }
 
     public void dispose() {
+        final List<ElevationTile> tilesToDispose;
         synchronized (elevationTileCache) {
-            for (ElevationTile tile : elevationTileCache) {
-                if (tile != null) {
-                    tile.dispose();
-                }
-            }
+            tilesToDispose = new ArrayList<>(elevationTileCache);
             elevationTileCache.clear();
+        }
+        for (ElevationTile tile : tilesToDispose) {
+            if (tile != null) {
+                tile.dispose();
+            }
         }
         for (ElevationFile[] elevationFile : elevationFiles) {
             for (ElevationFile anElevationFile : elevationFile) {
@@ -276,8 +366,11 @@ public abstract class BaseElevationModel implements ElevationModel, Resampling.R
                                                 final int x, final int y, final File demInstallDir);
 
     protected static ProductReaderPlugIn getReaderPlugIn(final String formatName) {
-        final Iterator readerPlugIns = ProductIOPlugInManager.getInstance().getReaderPlugIns(formatName);
-        return (ProductReaderPlugIn) readerPlugIns.next();
+        final Iterator<ProductReaderPlugIn> readerPlugIns = ProductIOPlugInManager.getInstance().getReaderPlugIns(formatName);
+        if (!readerPlugIns.hasNext()) {
+            throw new IllegalStateException("No ProductReaderPlugIn found for format '" + formatName + "'");
+        }
+        return readerPlugIns.next();
     }
 
     private ElevationFile[][] createElevationFiles() {

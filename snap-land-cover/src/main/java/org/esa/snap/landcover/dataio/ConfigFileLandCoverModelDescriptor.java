@@ -34,14 +34,17 @@ public class ConfigFileLandCoverModelDescriptor extends AbstractLandCoverModelDe
 
     public ConfigFileLandCoverModelDescriptor(final PropertyMap configProp, final String key) {
 
-        final String descriptorName = configProp.getPropertyString(key);
+        final String descriptorName = required(configProp, key);
         final String prefix = LANDCOVER + '.' + descriptorName;
-        name = configProp.getPropertyString(prefix + ".name");
+        name = required(configProp, prefix + ".name");
         remotePath = configProp.getPropertyString(prefix + ".remotePath");
-        NO_DATA_VALUE = configProp.getPropertyInt(prefix + ".nodatavalue");
+        NO_DATA_VALUE = parseNumber(configProp, prefix + ".nodatavalue");
         isUTM = configProp.getPropertyBool(prefix + ".utmIndexed");
         isFloat = configProp.getPropertyBool(prefix + ".floatData");
-        final int numFiles = configProp.getPropertyInt(prefix + ".file.num");
+        final int numFiles = (int) parseNumber(configProp, prefix + ".file.num");
+        if (numFiles <= 0) {
+            throw new IllegalArgumentException("Land cover configuration " + prefix + ".file.num must be positive");
+        }
 
         final List<File> fileArray = new ArrayList<>(numFiles);
         for (int i = 1; i <= numFiles; ++i) {
@@ -55,6 +58,23 @@ public class ConfigFileLandCoverModelDescriptor extends AbstractLandCoverModelDe
         final String colourIndex = configProp.getPropertyString(prefix + ".colourIndex");
         if (colourIndex != null && !colourIndex.isEmpty()) {
             //     colourIndexFile = new File(ResourceUtils.getResFolder(), "ColourIndex" + File.separator + colourIndex);
+        }
+    }
+
+    private static String required(final PropertyMap configProp, final String key) {
+        final String value = configProp.getPropertyString(key);
+        if (value == null || value.trim().isEmpty()) {
+            throw new IllegalArgumentException("Land cover configuration is missing " + key);
+        }
+        return value.trim();
+    }
+
+    private static double parseNumber(final PropertyMap configProp, final String key) {
+        final String value = required(configProp, key);
+        try {
+            return Double.parseDouble(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Land cover configuration " + key + " is not a number: " + value, e);
         }
     }
 

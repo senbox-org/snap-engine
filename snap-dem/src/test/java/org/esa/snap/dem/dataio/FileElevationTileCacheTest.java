@@ -21,12 +21,8 @@ import org.esa.snap.core.datamodel.Band;
 import org.esa.snap.core.datamodel.CrsGeoCoding;
 import org.esa.snap.core.datamodel.Product;
 import org.esa.snap.core.datamodel.ProductData;
-import org.esa.snap.core.util.CachingObjectArray;
-import org.esa.snap.core.util.ObjectArray;
 import org.geotools.referencing.crs.DefaultGeographicCRS;
 import org.junit.Test;
-
-import java.lang.reflect.Field;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -100,21 +96,7 @@ public class FileElevationTileCacheTest {
         return product;
     }
 
-    private static int countCachedLines(FileElevationTile tile) throws Exception {
-        final CachingObjectArray linesCache = (CachingObjectArray) field(FileElevationTile.class, "linesCache").get(tile);
-        final ObjectArray objectArray = (ObjectArray) field(CachingObjectArray.class, "objectArray").get(linesCache);
-        int count = 0;
-        for (int i = objectArray.getMinIndex(); i <= objectArray.getMaxIndex(); i++) {
-            if (objectArray.getObject(i) != null) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private static Field field(Class<?> type, String name) throws NoSuchFieldException {
-        final Field f = type.getDeclaredField(name);
-        f.setAccessible(true);
-        return f;
+    private static int countCachedLines(FileElevationTile tile) {
+        return tile.getCachedLineCount();
     }
 }

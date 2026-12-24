@@ -27,6 +27,13 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 
+/**
+ * A land cover model on a regular grid of tiles.
+ *
+ * @deprecated not used by any land cover in SNAP; the file and STAC models ({@link FileLandCoverModel},
+ * {@link StacLandCoverModel}) replace it. Its tile cache ({@link #updateCache}) is not called by the tiles.
+ */
+@Deprecated
 public abstract class AbstractLandCoverModel implements LandCoverModel, Resampling.Raster {
 
     private final int NUM_X_TILES;
@@ -88,16 +95,16 @@ public abstract class AbstractLandCoverModel implements LandCoverModel, Resampli
     }
 
     public final double getLandCover(final GeoPos geoPos) throws Exception {
-        if (geoPos.lon > 180) {
-            geoPos.lon -= 360;
-        }
-        final double pixelY = getIndexY(geoPos);
-        if (pixelY < 0) {
+        final GeoPos pos = FileLandCoverModel.normalize(geoPos);   // the caller's position is not changed
+        final double pixelY = getIndexY(pos);
+        final double pixelX = getIndexX(pos);
+        // outside the raster: no-data, not the value of the nearest edge pixel
+        if (!(pixelY >= 0 && pixelY < RASTER_HEIGHT && pixelX >= 0 && pixelX < RASTER_WIDTH)) {
             return NO_DATA_VALUE;
         }
 
         final Resampling.Index index = threadIndex.get();
-        resampling.computeIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, index);
+        resampling.computeIndex(pixelX, pixelY, RASTER_WIDTH, RASTER_HEIGHT, index);
         final double elevation = resampling.resample(resamplingRaster, index);
         return Double.isNaN(elevation) ? NO_DATA_VALUE : elevation;
     }
@@ -112,7 +119,7 @@ public abstract class AbstractLandCoverModel implements LandCoverModel, Resampli
         return new PixelPos((float) getIndexX(geoPos), (float) getIndexY(geoPos));
     }
 
-    public void dispose() {
+    public synchronized void dispose() {
         for (LandCoverTile tile : elevationTileCache) {
             if (tile != null)
                 tile.dispose();
@@ -137,6 +144,10 @@ public abstract class AbstractLandCoverModel implements LandCoverModel, Resampli
     public final float getSample(final double pixelX, final double pixelY) throws Exception {
         final int tileXIndex = (int) (pixelX * NUM_PIXELS_PER_TILEinv);
         final int tileYIndex = (int) (pixelY * NUM_PIXELS_PER_TILEinv);
+        if (tileXIndex < 0 || tileYIndex < 0 || tileXIndex >= NUM_X_TILES || tileYIndex >= NUM_Y_TILES ||
+                elevationFiles[tileXIndex][tileYIndex] == null) {
+            return Float.NaN;
+        }
         final LandCoverTile tile = (LandCoverTile) elevationFiles[tileXIndex][tileYIndex].getContentFile();
         if (tile == null) {
             return Float.NaN;
@@ -162,7 +173,7 @@ public abstract class AbstractLandCoverModel implements LandCoverModel, Resampli
     protected abstract void createLandCoverFile(final DownloadableContent[][] elevationFiles,
                                                 final int x, final int y, final File demInstallDir);
 
-    public void updateCache(final LandCoverTile tile) {
+    public synchronized void updateCache(final LandCoverTile tile) {
         elevationTileCache.remove(tile);
         elevationTileCache.add(0, tile);
         while (elevationTileCache.size() > maxCacheSize) {

@@ -15,6 +15,7 @@
  */
 package org.esa.snap.dem.dataio;
 
+import com.bc.ceres.annotation.STTM;
 import org.esa.snap.core.util.SystemUtils;
 import org.junit.After;
 import org.junit.Assume;
@@ -247,6 +248,55 @@ public class EarthGravitationalModel2008Test {
         assertEquals(field(2000, 4000) * 0.01f, egm.node(2000, 4000), 1e-4f);
     }
 
+    /** Offline, the unreadable copy must stay: the read error may be a passing one (network share, virus scanner). */
+    @Test
+    @STTM("SNAP-4411")
+    public void testUnreadableLocalCopyIsKeptUntilThereIsANewOne() throws IOException {
+        final File dir = tmp.newFolder();
+        final File zip = new File(dir, EarthGravitationalModel2008.ZIPNAME);
+        Files.write(zip.toPath(), new byte[]{'P', 'K', 3, 4, 0});
+        try {
+            EarthGravitationalModel2008.load(dir, target -> {
+                throw new IOException("offline");
+            });
+            fail("the grid cannot load");
+        } catch (IOException e) {
+            assertEquals("offline", e.getMessage());
+        }
+        assertTrue(zip.exists());
+    }
+
+    @Test
+    @STTM("SNAP-4411")
+    public void testEGM96KeepsAnUnreadableCopyAndGivesUpAfterMaxAttempts() throws IOException {
+        final File dir = tmp.newFolder();
+        final File zip = new File(dir, "ww15mgh_b.zip");
+        Files.write(zip.toPath(), new byte[]{'P', 'K', 3, 4, 0});
+        final AtomicInteger calls = new AtomicInteger();
+        EarthGravitationalModel96.resetForTests(dir, target -> {
+            calls.incrementAndGet();
+            throw new IOException("offline");
+        });
+        try {
+            for (int i = 0; i < 20; i++) {
+                if (i == 5) {
+                    assertEquals("not tried again within the interval", 1, calls.get());
+                    EarthGravitationalModel96.retryIntervalMs = 0;
+                }
+                try {
+                    EarthGravitationalModel96.instance();
+                    fail("the grid cannot load");
+                } catch (IOException e) {
+                    assertTrue(e.getMessage(), e.getMessage().contains("offline"));
+                }
+            }
+            assertEquals(EarthGravitationalModel96.MAX_LOAD_ATTEMPTS, calls.get());
+            assertTrue(zip.exists());
+        } finally {
+            EarthGravitationalModel96.resetForTests(null, null);
+        }
+    }
+
     private static void assumeEGM96Available() {
         try {
             EarthGravitationalModel96.instance();
@@ -309,6 +359,27 @@ public class EarthGravitationalModel2008Test {
         assertEquals(2, calls.get());
         assertSame(egm, EarthGravitationalModel2008.instanceOrEGM96());
         assertEquals("loaded: no further downloads", 2, calls.get());
+    }
+
+    /** A grid that never loads is not downloaded again every interval for as long as SNAP runs. */
+    @Test
+    @STTM("SNAP-4411")
+    public void testFailedLoadIsGivenUpAfterMaxAttempts() throws IOException {
+        final AtomicInteger calls = new AtomicInteger();
+        EarthGravitationalModel2008.resetForTests(tmp.newFolder(), target -> {
+            calls.incrementAndGet();
+            throw new IOException("offline");
+        });
+        EarthGravitationalModel2008.retryIntervalMs = 0;     // every call is past the interval
+        for (int i = 0; i < 20; i++) {
+            try {
+                EarthGravitationalModel2008.instance();
+                fail("the grid cannot load");
+            } catch (IOException expected) {
+                // as expected
+            }
+        }
+        assertEquals(EarthGravitationalModel2008.MAX_LOAD_ATTEMPTS, calls.get());
     }
 
     @Test

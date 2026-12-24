@@ -18,7 +18,6 @@ package org.esa.snap.landcover.dataio.AAFC;
 import org.esa.snap.core.dataop.resamp.Resampling;
 import org.esa.snap.core.util.ResourceInstaller;
 import org.esa.snap.engine_utilities.util.Settings;
-import org.esa.snap.landcover.dataio.AbstractLandCoverModelDescriptor;
 import org.esa.snap.landcover.dataio.FileLandCoverModel;
 import org.esa.snap.landcover.dataio.LandCoverModel;
 
@@ -26,7 +25,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 
-public class ACGEO2016CropSMAPVEXModelDescriptor extends AbstractLandCoverModelDescriptor {
+public class ACGEO2016CropSMAPVEXModelDescriptor extends AAFCCropModelDescriptor {
 
     public static final String NAME = "AAFC Canada 2016 Crop SMAPVEX";
 

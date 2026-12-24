@@ -31,6 +31,7 @@ public class SRTM1HgtElevationModel extends BaseElevationModel {
 
     public SRTM1HgtElevationModel(final SRTM1HgtElevationModelDescriptor descriptor, final Resampling resamplingMethod) throws IOException {
         super(descriptor, resamplingMethod);
+        setMaxCacheSize(12);
     }
 
     @Override

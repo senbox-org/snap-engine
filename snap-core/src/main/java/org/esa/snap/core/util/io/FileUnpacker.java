@@ -17,6 +17,7 @@ package org.esa.snap.core.util.io;
 
 import javax.swing.ProgressMonitor;
 import java.awt.Component;
+import java.awt.GraphicsEnvironment;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
@@ -26,8 +27,13 @@ import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.nio.file.FileSystemException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.zip.CRC32;
+import java.util.zip.CheckedInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -57,15 +63,20 @@ public class FileUnpacker {
         final List createdFileList = new ArrayList(entryList.size());
         final List createdDirList = new ArrayList(entryList.size());
         final String message = "Unpacking data from " + archiveFile; /*I18N*/
-        final ProgressMonitor progressMonitor = new ProgressMonitor(parentComponent, message, "", 0, entryList.size() - 1);
+        final ProgressMonitor progressMonitor = !GraphicsEnvironment.isHeadless() && parentComponent != null
+                ? new ProgressMonitor(parentComponent, message, "", 0, Math.max(0, entryList.size() - 1))
+                : null;
         try {
             extractZipEntries(zipFile, targetDir, progressMonitor,
                     entryList, createdFileList, createdDirList);
         } catch (IOException e) {
             deleteFilesInList(createdFileList);
             deleteFilesInList(createdDirList);
+            throw e;
         } finally {
-            progressMonitor.close();
+            if (progressMonitor != null) {
+                progressMonitor.close();
+            }
             zipFile.close();
         }
     }
@@ -86,21 +97,34 @@ public class FileUnpacker {
                                           final List createdFileList,
                                           final List createdDirList) throws IOException {
 
-        progressMonitor.setProgress(0);
+        final String canonicalTargetPath = targetDir.getCanonicalPath();
+        final String canonicalTargetPrefix = canonicalTargetPath.endsWith(File.separator)
+                ? canonicalTargetPath : canonicalTargetPath + File.separator;
+
+        if (progressMonitor != null) {
+            progressMonitor.setProgress(0);
+        }
         for (int i = 0; i < entryList.size(); i++) {
             final ZipEntry zipEntry = (ZipEntry) entryList.get(i);
 
-            if (progressMonitor.isCanceled()) {
+            if (progressMonitor != null && progressMonitor.isCanceled()) {
                 throw new InterruptedIOException();
             }
 
             final String zipName = zipEntry.getName().replace('/', File.separatorChar);
             final File outputFile = new File(targetDir, zipName);
+            final String canonicalOutputPath = outputFile.getCanonicalPath();
+            if (!canonicalOutputPath.equals(canonicalTargetPath)
+                    && !canonicalOutputPath.startsWith(canonicalTargetPrefix)) {
+                throw new IOException("Zip entry escapes target directory: " + zipEntry.getName());
+            }
             if (zipEntry.isDirectory()) {
                 ensureExistingDir(outputFile, createdDirList);
             } else {
                 final String note = "Writing file " + outputFile;   /*I18N*/
-                progressMonitor.setNote(note);
+                if (progressMonitor != null) {
+                    progressMonitor.setNote(note);
+                }
                 final File parentDir = outputFile.getParentFile();
                 if (parentDir != null) {
                     ensureExistingDir(parentDir, createdDirList);
@@ -108,7 +132,9 @@ public class FileUnpacker {
                 writeOutputFile(zipFile, zipEntry, outputFile, createdFileList);
             }
 
-            progressMonitor.setProgress(i);
+            if (progressMonitor != null) {
+                progressMonitor.setProgress(i);
+            }
         }
     }
 
@@ -117,20 +143,30 @@ public class FileUnpacker {
                                         final File outputFile,
                                         final List createdFileList) throws IOException {
         final boolean outputFileExists = outputFile.exists();
-        final InputStream is = new BufferedInputStream(zipFile.getInputStream(zipEntry));
-        final OutputStream os;
+        // to a file of its own first: a failure must not damage an existing output file
+        final File partFile = File.createTempFile("unzip_", ".part", outputFile.getAbsoluteFile().getParentFile());
         try {
-            os = new BufferedOutputStream(new FileOutputStream(outputFile));
-        } catch (IOException e) {
-            is.close();
-            throw e;
-        }
-        try {
-            IOUtils.copyBytesAndClose(is, os);
-        } finally {
+            final CheckedInputStream is = new CheckedInputStream(zipFile.getInputStream(zipEntry), new CRC32());
+            IOUtils.copyBytesAndClose(new BufferedInputStream(is),
+                                      new BufferedOutputStream(new FileOutputStream(partFile)));
+            // ZipFile, unlike ZipInputStream, does not check these itself
+            if (zipEntry.getSize() >= 0 && zipEntry.getSize() != partFile.length()
+                    || zipEntry.getCrc() >= 0 && zipEntry.getCrc() != is.getChecksum().getValue()) {
+                throw new IOException("Damaged zip entry " + zipEntry.getName() + " in " + zipFile.getName());
+            }
+            try {
+                Files.move(partFile.toPath(), outputFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            } catch (FileSystemException e) {
+                // on Windows a file in use cannot be replaced, and need not be if it is the same
+                if (!outputFile.isFile() || Files.mismatch(partFile.toPath(), outputFile.toPath()) != -1) {
+                    throw e;
+                }
+            }
             if (!outputFileExists) {
                 createdFileList.add(outputFile);
             }
+        } finally {
+            partFile.delete();
         }
     }
 

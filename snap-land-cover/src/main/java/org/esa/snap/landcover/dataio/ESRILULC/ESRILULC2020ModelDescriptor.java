@@ -34,7 +34,7 @@ public class ESRILULC2020ModelDescriptor extends AbstractLandCoverModelDescripto
 
     public ESRILULC2020ModelDescriptor() {
         name = NAME;
-        NO_DATA_VALUE = 230;
+        NO_DATA_VALUE = 0;   // "No Data" in the io-lulc collection and in esri2020_index.col
         installDir = INSTALL_DIR;
         remotePath = "https://planetarycomputer.microsoft.com/api/stac/v1";
 

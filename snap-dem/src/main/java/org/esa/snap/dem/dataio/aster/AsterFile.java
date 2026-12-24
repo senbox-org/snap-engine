@@ -31,15 +31,18 @@ import java.io.InputStream;
 public final class AsterFile extends ElevationFile {
 
     private final AsterElevationModel demModel;
+    private final String baseName;
 
-    private static final String[] ASTERVERSIONS = new String[] {"ASTGTMV003","ASTGTM2"};
+    private static final String[] ASTERVERSIONS = new String[]{"ASTGTMV003", "ASTGTM2"};
 
     public AsterFile(final AsterElevationModel model, final File localFile, final ProductReader reader) {
         super(localFile, reader);
         this.demModel = model;
+        this.baseName = FileUtils.getFilenameWithoutExtension(localFile.getName());
     }
 
-    protected Boolean getRemoteFile() {
+    protected Boolean getRemoteFile() throws IOException {
+        demModel.checkNotInDamagedBundle(baseName.substring(baseName.indexOf('_') + 1));
         remoteFileExists = false;
         return false;
     }
@@ -51,47 +54,45 @@ public final class AsterFile extends ElevationFile {
     }
 
     protected boolean findLocalFile() {
-        if (localFile.exists() && localFile.isFile() && localFile.length() > 0) {
+        if (localFile.isFile() && localFile.length() > 0) {
             return true;
-        } else {
-            final String name = FileUtils.getFilenameWithoutExtension(localFile.getName());
-            for(String asterVersion : ASTERVERSIONS) {
-                // check for versions 3 or 2
-                final String versionedName = name.replace("ASTGTM", asterVersion);
-                final File versionedFile = new File(localFile.getParentFile(), versionedName + ".zip");
-                if (versionedFile.exists()) {
-                    localFile = new File(localFile.getParentFile(), versionedName + "_dem.tif");
-                    localZipFile = versionedFile;
-                    return true;
-                } else {
-                    // check if unzipped
-                    final File unzipFile = new File(localFile.getParentFile(), name + "_dem.tif");
-                    if (unzipFile.exists()) {
-                        localFile = unzipFile;
-                        return true;
-                    } else {
-                        final File v2UnzipFile = new File(localFile.getParentFile(), versionedName + "_dem.tif");
-                        if (v2UnzipFile.exists()) {
-                            localFile = v2UnzipFile;
-                            return true;
-                        }
-                    }
-                }
+        }
+        final File parent = localFile.getParentFile();
+        final File unzipFile = new File(parent, baseName + "_dem.tif");
+        if (unzipFile.isFile() && unzipFile.length() > 0) {
+            localFile = unzipFile;
+            return true;
+        }
+        for (String asterVersion : ASTERVERSIONS) {
+            final String versionedName = baseName.replace("ASTGTM", asterVersion);
+            final File versionedZip = new File(parent, versionedName + ".zip");
+            if (versionedZip.isFile() && versionedZip.length() > 0) {
+                localFile = new File(parent, versionedName + "_dem.tif");
+                localZipFile = versionedZip;
+                return true;
+            }
+            final File versionedTif = new File(parent, versionedName + "_dem.tif");
+            if (versionedTif.isFile() && versionedTif.length() > 0) {
+                localFile = versionedTif;
+                return true;
             }
         }
         return false;
     }
 
     protected InputStream getZipInputStream(File dataFile) throws IOException {
-        if (!dataFile.exists()) {
-            for(String asterVersion : ASTERVERSIONS) {
-                final String v2Name = dataFile.getName().replace("ASTGTM", asterVersion);
-                dataFile = new File(dataFile.getParentFile(), v2Name);
-                if (dataFile.exists()) {
+        File resolved = dataFile;
+        if (!resolved.exists()) {
+            final String origName = dataFile.getName();
+            final File parent = dataFile.getParentFile();
+            for (String asterVersion : ASTERVERSIONS) {
+                final File candidate = new File(parent, origName.replace("ASTGTM", asterVersion));
+                if (candidate.exists()) {
+                    resolved = candidate;
                     break;
                 }
             }
         }
-        return super.getZipInputStream(dataFile);
+        return super.getZipInputStream(resolved);
     }
 }

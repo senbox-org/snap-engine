@@ -21,12 +21,14 @@ public class CopernicusElevationTile extends BaseElevationTile  implements Resam
 
     @Override
     public int getWidth() {
-        return product != null ? product.getSceneRasterWidth() : 0;
+        final Product p = product;
+        return p != null ? p.getSceneRasterWidth() : 0;
     }
 
     @Override
     public int getHeight() {
-        return product != null ? product.getSceneRasterHeight() : 0;
+        final Product p = product;
+        return p != null ? p.getSceneRasterHeight() : 0;
     }
 
     @Override
@@ -35,7 +37,7 @@ public class CopernicusElevationTile extends BaseElevationTile  implements Resam
         for (int i = 0; i < y.length; i++) {
             for (int j = 0; j < x.length; j++) {
                 samples[i][j] = getSample(x[j], y[i]);   // row i, column j
-                if (noDataValue == samples[i][j]) {
+                if (Double.isNaN(samples[i][j]) || noDataValue == samples[i][j]) {
                     samples[i][j] = Double.NaN;
                     allValid = false;
                 }
@@ -45,21 +47,31 @@ public class CopernicusElevationTile extends BaseElevationTile  implements Resam
     }
 
     protected void addGravitationalModel(final int index, final float[] line) throws Exception {
+        final Product p = product;
+        if (p == null) {
+            return;
+        }
         final GeoPos geoPos = new GeoPos();
-        final TileGeoreferencing tileGeoRef = new TileGeoreferencing(product, 0, index, line.length, 1);
+        final TileGeoreferencing tileGeoRef = new TileGeoreferencing(p, 0, index, line.length, 1);
         final double[][] v = new double[4][4];
         // Copernicus DEM heights are relative to EGM2008, not EGM96; the geoid is the model's own choice, and is
         // only loaded when the conversion is enabled
         final GeoidModel egm = CopernicusElevationModel.geoidOf(demModel);
         for (int i = 0; i < line.length; i++) {
-            if (line[i] != noDataValue) {
+            final float h = line[i];
+            if (!Float.isNaN(h) && h != noDataValue) {
                 tileGeoRef.getGeoPos(i, index, geoPos);
-                line[i] += egm.getEGM(geoPos.lat, geoPos.lon, v);
+                float ellipsoidal = h + egm.getEGM(geoPos.lat, geoPos.lon, v);
+                if (noDataValue == 0.0f && ellipsoidal == 0.0f) {
+                    ellipsoidal = Float.MIN_VALUE;
+                }
+                line[i] = ellipsoidal;
             }
         }
     }
 
     public GeoCoding getTileGeocoding() {
-        return product != null ? product.getSceneGeoCoding() : null;
+        final Product p = product;
+        return p != null ? p.getSceneGeoCoding() : null;
     }
 }

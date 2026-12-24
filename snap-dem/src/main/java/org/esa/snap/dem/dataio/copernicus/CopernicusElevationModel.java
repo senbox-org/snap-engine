@@ -8,6 +8,7 @@ import org.esa.snap.core.dataop.dem.ElevationFile;
 import org.esa.snap.core.dataop.dem.ElevationModel;
 import org.esa.snap.core.dataop.dem.ElevationModelDescriptor;
 import org.esa.snap.core.dataop.resamp.Resampling;
+import org.esa.snap.core.util.SystemUtils;
 import org.esa.snap.dataio.geotiff.GeoTiffProductReaderPlugIn;
 import org.esa.snap.dem.dataio.EarthGravitationalModel2008;
 import org.esa.snap.dem.dataio.GeoidModel;
@@ -23,6 +24,9 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
     // per-thread index for the nearest-neighbour lookups next to a resolution step (see getElevation)
     private static final ThreadLocal<Resampling.Index> NEAREST_INDEX =
             ThreadLocal.withInitial(Resampling.NEAREST_NEIGHBOUR::createIndex);
+    private static final ThreadLocal<GeoPos> THREAD_GEO_POS = ThreadLocal.withInitial(GeoPos::new);
+
+    private final int stepGuardPixels;
 
     // Chosen once per model, so all heights of one product (every tile and the sea fill) use the same geoid:
     // EGM2008, or EGM96 while the EGM2008 grid cannot be loaded. A later successful retry of the EGM2008
@@ -34,6 +38,7 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
 
     public CopernicusElevationModel(final ElevationModelDescriptor descriptor, final Resampling resamplingMethod) {
         super(descriptor, resamplingMethod);
+        this.stepGuardPixels = Math.max(2, resampling.getKernelSize() / 2 + 1);
         // DEM memory is bounded by the block budget (snap.dem.copernicus.maxCacheMB), not by this
         // tile count: a tile retains only the blocks the budget lets it keep. The count still bounds
         // open GeoTIFF readers. The default matches BaseElevationModel and SNAP 13. Never below 1:
@@ -41,6 +46,10 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
         // dispose every tile at the moment it is handed out and fail every read.
         setMaxCacheSize(Math.max(1,
                 Config.instance().preferences().getInt("snap.dem.copernicus.maxCachedTiles", 60)));
+    }
+
+    public static ProductReader createGeoTiffReader() {
+        return plugIn.createReaderInstance();
     }
 
     /** The memory budget shared by the row blocks of all this model's Copernicus tiles. */
@@ -55,6 +64,11 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
             synchronized (this) {
                 if (geoid == null) {
                     geoid = EarthGravitationalModel2008.instanceOrEGM96();
+                    if (!(geoid instanceof EarthGravitationalModel2008)) {
+                        // once per DEM model, so a session that fell back for good says so in every run's log
+                        SystemUtils.LOG.warning(getDescriptor().getName() + ": heights are converted with EGM96, not "
+                                                        + "EGM2008 (up to 12 m apart); see the earlier EGM2008 error");
+                    }
                 }
                 g = geoid;
             }
@@ -87,34 +101,49 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
 
     @Override
     public double getElevation(final GeoPos geoPos) throws Exception {
-
-        if (geoPos.lon > 180) {
-            geoPos.lon -= 360;
+        if (!Double.isFinite(geoPos.lat) || !Double.isFinite(geoPos.lon)
+                || geoPos.lat > 90.0 || geoPos.lat < -90.0) {
+            return NO_DATA_VALUE;
+        }
+        final GeoPos queryPos;
+        if (geoPos.lon > 180.0 || geoPos.lon < -180.0) {
+            double lon = ((geoPos.lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+            if (lon == -180.0 && geoPos.lon > 0.0) {
+                lon = 180.0;
+            }
+            queryPos = THREAD_GEO_POS.get();
+            queryPos.setLocation(geoPos.lat, lon);
+        } else {
+            queryPos = geoPos;
         }
 
-        final double pixelY = getIndexY(geoPos);
-        if (pixelY < 0 || Double.isNaN(pixelY)) {
+        final double pixelY = getIndexY(queryPos);
+        if (!Double.isFinite(pixelY) || pixelY < 0 || pixelY > RASTER_HEIGHT) {
+            return NO_DATA_VALUE;
+        }
+        final double pixelX = getIndexX(queryPos);
+        if (!Double.isFinite(pixelX) || pixelX < 0 || pixelX > RASTER_WIDTH) {
             return NO_DATA_VALUE;
         }
 
-        // check whether we are close to a resolution step of the DEM
-        final int pixelDistToEquator = Math.abs(((int) (pixelY+0.5)) - 90 * NUM_PIXELS_PER_TILE_Y);
-        final boolean closeTo50 = Math.abs(pixelDistToEquator - 50 * NUM_PIXELS_PER_TILE_Y) <= 2;
-        final boolean closeTo60 = Math.abs(pixelDistToEquator - 60 * NUM_PIXELS_PER_TILE_Y) <= 2;
-        final boolean closeTo70 = Math.abs(pixelDistToEquator - 70 * NUM_PIXELS_PER_TILE_Y) <= 2;
-        final boolean closeTo75 = Math.abs(pixelDistToEquator - 75 * NUM_PIXELS_PER_TILE_Y) <= 2;
-        final boolean closeTo80 = Math.abs(pixelDistToEquator - 80 * NUM_PIXELS_PER_TILE_Y) <= 2;
-        final boolean closeTo85 = Math.abs(pixelDistToEquator - 85 * NUM_PIXELS_PER_TILE_Y) <= 2;
+        // check whether we are close to a resolution step of the DEM (50, 60, 70, 80, 85 deg)
+        final int pixelDistToEquator = Math.abs(((int) (pixelY + 0.5)) - 90 * NUM_PIXELS_PER_TILE_Y);
+        final int guard = stepGuardPixels;
+        final boolean closeTo50 = Math.abs(pixelDistToEquator - 50 * NUM_PIXELS_PER_TILE_Y) <= guard;
+        final boolean closeTo60 = Math.abs(pixelDistToEquator - 60 * NUM_PIXELS_PER_TILE_Y) <= guard;
+        final boolean closeTo70 = Math.abs(pixelDistToEquator - 70 * NUM_PIXELS_PER_TILE_Y) <= guard;
+        final boolean closeTo80 = Math.abs(pixelDistToEquator - 80 * NUM_PIXELS_PER_TILE_Y) <= guard;
+        final boolean closeTo85 = Math.abs(pixelDistToEquator - 85 * NUM_PIXELS_PER_TILE_Y) <= guard;
 
         final double elevation;
         // use nearest resampling if we are close to a resolution step
-        if (closeTo50 || closeTo60 || closeTo70 || closeTo75 || closeTo80 || closeTo85) {
+        if (closeTo50 || closeTo60 || closeTo70 || closeTo80 || closeTo85) {
             final Resampling.Index newIndex = NEAREST_INDEX.get();
-            Resampling.NEAREST_NEIGHBOUR.computeIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
+            Resampling.NEAREST_NEIGHBOUR.computeCornerBasedIndex(pixelX, pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
             elevation = Resampling.NEAREST_NEIGHBOUR.resample(resamplingRaster, newIndex);
         } else {
             final Resampling.Index newIndex = getThreadIndex();
-            resampling.computeCornerBasedIndex(getIndexX(geoPos), pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
+            resampling.computeCornerBasedIndex(pixelX, pixelY, RASTER_WIDTH, RASTER_HEIGHT, newIndex);
             elevation = resampling.resample(resamplingRaster, newIndex);
         }
 
@@ -129,19 +158,16 @@ public abstract class CopernicusElevationModel extends BaseElevationModel {
 
         final String fileName = createTileFilename(minLat, minLon);
         final File localFile = new File(demInstallDir, fileName);
-        try {
-            elevationFiles[x][NUM_Y_TILES - 1 - y] = createElevationFile(this, localFile, plugIn.createReaderInstance());
-        } catch (Exception e){
-            e.printStackTrace();
-        }
+        // Reader is created lazily only when the fallback ProductReader path is actually used.
+        elevationFiles[x][NUM_Y_TILES - 1 - y] = createElevationFile(this, localFile, null);
     }
 
     protected abstract ElevationFile createElevationFile(final CopernicusElevationModel model,
                                                          final File localFile, final ProductReader reader);
 
     public String createTileFilename(double minLat, double minLon) {
-        int lat = (int) minLat;
-        int lon = (int) minLon;
+        int lat = (int) Math.floor(minLat);
+        int lon = (int) Math.floor(minLon);
         return createTileFilename(lat, lon);
     }
 
