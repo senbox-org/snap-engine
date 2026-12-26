@@ -26,6 +26,15 @@ public class GaussianGridConfigTest {
     }
 
     @Test
+    public void testN48() throws Exception {
+        GaussianGridConfig gridConfig = GaussianGridConfig.load(48);
+        for (int row = 0; row < 96; row++) {
+            assertEquals(-gridConfig.getLatitude(row), gridConfig.getLatitude(95 - row), 1.0e-6);
+            assertEquals(gridConfig.getReducedColumnCount(row), gridConfig.getReducedColumnCount(95 - row));
+        }
+    }
+
+    @Test
     public void testN400() throws Exception {
         GaussianGridConfig gridConfig = GaussianGridConfig.load(400);
         assertEquals(1600, gridConfig.getRegularColumnCount());
